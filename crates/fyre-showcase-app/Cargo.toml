@@ -1,0 +1,19 @@
+[package]
+name = "fyre-showcase-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version = "1.85"
+description = "Layer-4 desktop binary (`fyre-rune`) for the Fyre Rune 16-route interactive showcase."
+
+[[bin]]
+name = "fyre-rune"
+path = "src/main.rs"
+
+[dependencies]
+fyre-bridge.workspace = true
+fyre-rune.workspace = true
+fyre-showcase-kit.workspace = true
+rune.workspace = true
+rune-kit.workspace = true

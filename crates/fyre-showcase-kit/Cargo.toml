@@ -1,0 +1,14 @@
+[package]
+name = "fyre-showcase-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version = "1.85"
+description = "Layer-4 16-route Fyre Rune VML 2.1.0 + VSS 1.1.0 interactive showcase kit."
+
+[dependencies]
+fyre-bridge.workspace = true
+fyre-rune.workspace = true
+rune.workspace = true
+rune-kit.workspace = true

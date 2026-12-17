@@ -1,0 +1,12 @@
+[package]
+name = "fyre-notifications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Opt-in Layer 3 notifications capability provider for Fyre Rune backed by rune-notify (isolated from Layer 2)."
+
+[dependencies]
+fyre-bridge.workspace = true
+rune-notify.workspace = true

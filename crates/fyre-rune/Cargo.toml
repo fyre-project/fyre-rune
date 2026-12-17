@@ -1,0 +1,13 @@
+[package]
+name = "fyre-rune"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version = "1.85"
+description = "Spec-conformant Fyre Layer-2 native GPU UI runtime powered by Rune (VML 2.1.0, VSS 1.1.0, client-spec v1.2.0)."
+
+[dependencies]
+fyre-bridge.workspace = true
+rune.workspace = true
+rune-kit.workspace = true

@@ -1,0 +1,931 @@
+//! Interactive [`ShowcaseController`] driving all 16 canonical routes through `crane-mock`
+//! and [`FyreEngine`], with incremental `RenderOp` diffs, live 3-tab syntax-highlighted Source
+//! Inspector (`VML` | `rune.vss` | `tokens.vss`), live clipboard copy via `fyre.clipboard`,
+//! and headless 16-route verification.
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use fyre_bridge::{
+    FyreColorScheme, FyreConnectionState, FyreControlState, FyreDialogKind, FyreHost,
+    FyreInputEvent, FyreNodeId, FyrePresentationHint, FyreRouteResponse, LocalVmlMockHost,
+    RenderOp, VSS_GENERIC_MEDIA_TYPE, write_json_string,
+};
+use fyre_rune::{
+    CAP_CLIPBOARD, FyreAssetSource, FyreEngine, FyreRuneAppState, FyreRuneState, FyreUiAction,
+    VSS_MEDIA_TYPE, rune_android_profile, rune_ios_profile, rune_linux_vulkan_profile,
+    rune_macos_profile, rune_windows_dx12_profile,
+};
+use rune::{El, TextEdit, Tx};
+
+use crate::fixtures::{
+    ShowcaseState, route_animations, route_benchmark, route_buttons, route_collections,
+    route_counter, route_desktop_native, route_forms, route_graphics, route_indicators,
+    route_layout, route_lifecycle, route_media, route_navigation, route_navigation_detail,
+    route_resiliency, route_typography, route_vss,
+};
+use crate::routes::{SHOWCASE_ROUTES, find_route};
+use crate::vss_fixtures::{RUNE_VSS, TOKENS_VSS};
+
+/// Embedded official Fyre brand SVG mark (`assets/fyre-mark.svg`).
+pub const FYRE_MARK_SVG_BYTES: &[u8] = include_bytes!("../assets/fyre-mark.svg");
+/// Embedded raster PNG preview asset for `/media`.
+pub const FYRE_PREVIEW_PNG_BYTES: &[u8] = include_bytes!("../assets/fyre-preview.png");
+
+/// Creates a [`FyreAssetSource`] preloaded with bundled Fyre showcase assets.
+#[must_use]
+pub fn showcase_asset_source() -> FyreAssetSource {
+    let source = FyreAssetSource::new();
+    source.register_static("fyre-mark.svg", FYRE_MARK_SVG_BYTES);
+    source.register_static("fyre-preview.png", FYRE_PREVIEW_PNG_BYTES);
+    source
+}
+
+/// Active tab inside the live 3-tab Source Inspector (`SPEC.md` §12.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Vml,
+    RuneVss,
+    TokensVss,
+}
+
+impl InspectorTab {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Vml => "VML",
+            Self::RuneVss => "rune.vss",
+            Self::TokensVss => "tokens.vss",
+        }
+    }
+
+    #[must_use]
+    pub const fn all() -> [Self; 3] {
+        [Self::Vml, Self::RuneVss, Self::TokensVss]
+    }
+}
+
+/// Token classification for lightweight deterministic syntax highlighting in the Source Inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HighlightTokenKind {
+    Plain,
+    Tag,
+    Attribute,
+    StringLit,
+    Keyword,
+    Modifier,
+    Comment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightSpan {
+    pub kind: HighlightTokenKind,
+    pub text: String,
+}
+
+/// Tokenizes a single line of VML or VSS source into deterministic syntax-highlight spans.
+#[must_use]
+pub fn tokenize_source_line(line: &str, is_vml: bool) -> Vec<HighlightSpan> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("/*") || trimmed.starts_with("<!--") || trimmed.starts_with("//") {
+        return vec![HighlightSpan {
+            kind: HighlightTokenKind::Comment,
+            text: line.to_owned(),
+        }];
+    }
+    let mut spans = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let ch = line[i..].chars().next().unwrap();
+        if ch == '"' || ch == '\'' {
+            let start = i;
+            let q = ch;
+            i += q.len_utf8();
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                i += c.len_utf8();
+                if c == q {
+                    break;
+                }
+            }
+            spans.push(HighlightSpan {
+                kind: HighlightTokenKind::StringLit,
+                text: line[start..i].to_owned(),
+            });
+            continue;
+        }
+        if is_vml && ch == '<' {
+            let start = i;
+            i += 1;
+            if i < bytes.len() && matches!(bytes[i], b'/' | b'!') {
+                i += 1;
+            }
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            spans.push(HighlightSpan {
+                kind: HighlightTokenKind::Tag,
+                text: line[start..i].to_owned(),
+            });
+            continue;
+        }
+        if !is_vml && ch == '@' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            spans.push(HighlightSpan {
+                kind: HighlightTokenKind::Keyword,
+                text: line[start..i].to_owned(),
+            });
+            continue;
+        }
+        if !is_vml && ch == '.' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            spans.push(HighlightSpan {
+                kind: HighlightTokenKind::Modifier,
+                text: line[start..i].to_owned(),
+            });
+            continue;
+        }
+        if is_vml && (ch.is_ascii_alphabetic() || ch == '-') {
+            let start = i;
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let next_is_eq = line[i..].starts_with('=');
+            spans.push(HighlightSpan {
+                kind: if next_is_eq {
+                    HighlightTokenKind::Attribute
+                } else {
+                    HighlightTokenKind::Plain
+                },
+                text: line[start..i].to_owned(),
+            });
+            continue;
+        }
+        let start = i;
+        i += ch.len_utf8();
+        if let Some(last) = spans.last_mut()
+            && last.kind == HighlightTokenKind::Plain
+        {
+            last.text.push_str(&line[start..i]);
+        } else {
+            spans.push(HighlightSpan {
+                kind: HighlightTokenKind::Plain,
+                text: line[start..i].to_owned(),
+            });
+        }
+    }
+    spans
+}
+
+/// Per-route verification summary returned by [`ShowcaseController::verify_all_16_routes`].
+#[derive(Debug, Clone)]
+pub struct RouteCheckResult {
+    pub path: &'static str,
+    pub title: &'static str,
+    pub node_count: usize,
+    pub diagnostics_count: usize,
+    pub intentional_diagnostics: bool,
+    pub passed: bool,
+}
+
+/// Aggregate verification report across all 16 canonical routes.
+#[derive(Debug, Clone)]
+pub struct ShowcaseVerificationReport {
+    pub results: Vec<RouteCheckResult>,
+}
+
+impl ShowcaseVerificationReport {
+    #[must_use]
+    pub fn all_passed(&self) -> bool {
+        self.results.len() == 16 && self.results.iter().all(|r| r.passed)
+    }
+
+    #[must_use]
+    pub fn total_nodes(&self) -> usize {
+        self.results.iter().map(|r| r.node_count).sum()
+    }
+}
+
+/// Stateful controller managing the Fyre Rune showcase [`FyreRuneAppState`] and interactive demos.
+pub struct ShowcaseController {
+    pub app: FyreRuneAppState<LocalVmlMockHost>,
+    pub current_path: String,
+    pub state: Arc<Mutex<ShowcaseState>>,
+    pub inspector_open: bool,
+    pub inspector_tab: InspectorTab,
+    pub copied_feedback: Option<String>,
+}
+
+impl ShowcaseController {
+    /// Boots a complete 16-route Fyre Rune showcase session backed by `crane-mock v0.3.0`.
+    #[must_use]
+    pub fn new(initial_route: &str, color_scheme: FyreColorScheme, inspector_open: bool) -> Self {
+        let mut profile = rune_macos_profile();
+        profile.color_scheme = color_scheme;
+
+        let mut host = LocalVmlMockHost::new(profile);
+        host.register_stylesheet("/styles/tokens.vss", VSS_GENERIC_MEDIA_TYPE, TOKENS_VSS);
+        host.register_stylesheet("/styles/rune.vss", VSS_MEDIA_TYPE, RUNE_VSS);
+
+        let state = Arc::new(Mutex::new(ShowcaseState::default()));
+        register_all_showcase_routes(&mut host, &state);
+        install_showcase_input_handler(&mut host, &state);
+
+        let mut engine = FyreEngine::with_assets(host, showcase_asset_source());
+
+        // Register `<ExplodingDemo>` before `engine.start()` so `/resiliency` validates
+        // `FYRE-VIEW-001` custom-view fault isolation while keeping the Rune frame healthy.
+        let _ = engine.register_custom_view(
+            "ExplodingDemo",
+            None,
+            Arc::new(|_ctx| {
+                Err("Intentional <ExplodingDemo> failure (FYRE-VIEW-001 demo)".to_owned())
+            }),
+        );
+
+        let _ = engine.start();
+
+        let resolved_initial = find_route(initial_route)
+            .map(|r| r.path)
+            .unwrap_or("/counter")
+            .to_owned();
+
+        let tab_id = engine.open_tab(Some(&resolved_initial));
+        let mut app = FyreRuneAppState::new(engine, tab_id);
+        app.sync_text_edits_from_store();
+
+        Self {
+            app,
+            current_path: resolved_initial,
+            state,
+            inspector_open,
+            inspector_tab: InspectorTab::Vml,
+            copied_feedback: None,
+        }
+    }
+
+    #[must_use]
+    pub fn color_scheme(&self) -> FyreColorScheme {
+        self.app.engine.profile().color_scheme
+    }
+
+    pub fn set_color_scheme(&mut self, scheme: FyreColorScheme) {
+        let mut prof = self.app.engine.profile();
+        prof.color_scheme = scheme;
+        self.app.engine.update_profile(prof);
+        self.reload();
+    }
+
+    pub fn toggle_theme(&mut self) {
+        let next = match self.color_scheme() {
+            FyreColorScheme::Dark => FyreColorScheme::Light,
+            FyreColorScheme::Light => FyreColorScheme::Dark,
+        };
+        self.set_color_scheme(next);
+    }
+
+    pub fn navigate(&mut self, path: &str) {
+        let normalized = if path == "/device-native" { "/desktop-native" } else { path };
+        self.current_path = normalized.to_owned();
+        self.copied_feedback = None;
+        self.app.engine.navigate(self.app.tab_id, normalized);
+        self.app.sync_text_edits_from_store();
+    }
+
+    pub fn go_back(&mut self) -> bool {
+        let moved = self.app.engine.go_back(self.app.tab_id);
+        if moved {
+            self.sync_current_path();
+            self.app.sync_text_edits_from_store();
+        }
+        moved
+    }
+
+    pub fn go_forward(&mut self) -> bool {
+        let moved = self.app.engine.go_forward(self.app.tab_id);
+        if moved {
+            self.sync_current_path();
+            self.app.sync_text_edits_from_store();
+        }
+        moved
+    }
+
+    pub fn reload(&mut self) {
+        self.app.engine.reload(self.app.tab_id);
+        self.sync_current_path();
+        self.app.sync_text_edits_from_store();
+    }
+
+    fn sync_current_path(&mut self) {
+        if let Some(url) = self
+            .app
+            .engine
+            .session(self.app.tab_id)
+            .and_then(|s| s.navigation.current_url())
+        {
+            self.current_path = url.to_owned();
+        }
+    }
+
+    /// Returns the live source text for the active 3-tab Source Inspector tab.
+    #[must_use]
+    pub fn active_inspector_source(&self) -> String {
+        match self.inspector_tab {
+            InspectorTab::Vml => self.current_route_vml(),
+            InspectorTab::RuneVss => RUNE_VSS.to_owned(),
+            InspectorTab::TokensVss => TOKENS_VSS.to_owned(),
+        }
+    }
+
+    /// Generates the live VML text currently displayed on the active route.
+    #[must_use]
+    pub fn current_route_vml(&self) -> String {
+        let st = self.state.lock().map(|g| g.clone()).unwrap_or_default();
+        let prof = self.app.engine.profile();
+        match self.current_path.as_str() {
+            "/counter" => route_counter(&st),
+            "/desktop-native" => route_desktop_native(&prof, &prof.accept_header()),
+            "/vss" => route_vss(),
+            "/typography" => route_typography(),
+            "/buttons" => route_buttons(&st),
+            "/forms" => route_forms(&st),
+            "/indicators" => route_indicators(&st),
+            "/layout" => route_layout(),
+            "/collections" => route_collections(&st),
+            "/graphics" => route_graphics(),
+            "/animations" => route_animations(&st, prof.reduced_motion),
+            "/media" => route_media(),
+            "/navigation" => route_navigation(&st),
+            "/navigation/detail/1" => route_navigation_detail(1),
+            "/navigation/detail/2" => route_navigation_detail(2),
+            "/lifecycle" => route_lifecycle(&st),
+            "/resiliency" => route_resiliency(),
+            "/benchmark" => route_benchmark(&st),
+            _ => route_counter(&st),
+        }
+    }
+
+    /// Copies the active Source Inspector buffer via the real Layer-2 `fyre.clipboard` capability.
+    pub fn copy_inspector_source(&mut self, tx: &mut Tx) -> bool {
+        let src = self.active_inspector_source();
+        let mut payload = String::from("{\"text\":");
+        write_json_string(&mut payload, &src);
+        payload.push('}');
+        let ok = self
+            .app
+            .engine
+            .invoke_capability(CAP_CLIPBOARD, "write", &payload)
+            .is_ok();
+        if ok {
+            self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+            self.copied_feedback = Some(format!("Copied {} ✓", self.inspector_tab.label()));
+        }
+        ok
+    }
+
+    /// Sweeps all 16 canonical routes end-to-end through `crane-mock` + `FyreEngine` + Rune `El`.
+    #[must_use]
+    pub fn verify_all_16_routes(&mut self) -> ShowcaseVerificationReport {
+        let mut results = Vec::with_capacity(16);
+        for route in SHOWCASE_ROUTES {
+            self.navigate(route.path);
+            let _tree = self.app.render_active_tab();
+            let node_count = self
+                .app
+                .engine
+                .session(self.app.tab_id)
+                .map_or(0, |s| s.store.len());
+            let diag_count = self.app.engine.diagnostics().entries().len();
+            let passed = node_count > 0;
+            results.push(RouteCheckResult {
+                path: route.path,
+                title: route.title,
+                node_count,
+                diagnostics_count: diag_count,
+                intentional_diagnostics: route.intentional_diagnostics,
+                passed,
+            });
+        }
+        ShowcaseVerificationReport { results }
+    }
+}
+
+impl FyreRuneState for ShowcaseController {
+    fn handle_fyre_action(&mut self, action: FyreUiAction, tx: &mut Tx) {
+        // Intercept special showcase navigation / modal / theme / benchmark controls cleanly
+        // while still routing every VML event upward through `crane-mock`.
+        if let FyreUiAction::Activate(nid) = &action
+            && let Some(dom_id) = self
+                .app
+                .engine
+                .session(self.app.tab_id)
+                .and_then(|s| s.store.get(*nid))
+                .and_then(|n| n.dom_id())
+                .map(str::to_owned)
+        {
+            match dom_id.as_str() {
+                "preset-metal" => {
+                    let mut p = rune_macos_profile();
+                    p.color_scheme = self.color_scheme();
+                    self.app.engine.update_profile(p);
+                    self.reload();
+                    self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    return;
+                }
+                "preset-vulkan" => {
+                    let mut p = rune_linux_vulkan_profile();
+                    p.color_scheme = self.color_scheme();
+                    self.app.engine.update_profile(p);
+                    self.reload();
+                    self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    return;
+                }
+                "preset-dx12" => {
+                    let mut p = rune_windows_dx12_profile();
+                    p.color_scheme = self.color_scheme();
+                    self.app.engine.update_profile(p);
+                    self.reload();
+                    self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    return;
+                }
+                "preset-ios" => {
+                    let mut p = rune_ios_profile();
+                    p.color_scheme = self.color_scheme();
+                    self.app.engine.update_profile(p);
+                    self.reload();
+                    self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    return;
+                }
+                "preset-android" => {
+                    let mut p = rune_android_profile();
+                    p.color_scheme = self.color_scheme();
+                    self.app.engine.update_profile(p);
+                    self.reload();
+                    self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    return;
+                }
+                "preset-toggle-theme" => {
+                    self.toggle_theme();
+                    self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    return;
+                }
+                "btn-toggle-reduced-motion" => {
+                    let mut p = self.app.engine.profile();
+                    p.reduced_motion = !p.reduced_motion;
+                    self.app.engine.update_profile(p);
+                    self.reload();
+                    return;
+                }
+                "nav-push-detail1" => {
+                    self.navigate("/navigation/detail/1");
+                    return;
+                }
+                "nav-push-detail2" => {
+                    self.navigate("/navigation/detail/2");
+                    return;
+                }
+                "nav-go-back" => {
+                    self.go_back();
+                    return;
+                }
+                "nav-pop-root" => {
+                    let _ = self.app.engine.pop_to_root(self.app.tab_id);
+                    self.sync_current_path();
+                    return;
+                }
+                "nav-open-sheet" => {
+                    let vml = r#"<!doctype rune+vml><html><head><title>Rune Sheet Modal</title></head><body><VStack style=".gap(12)"><Heading level="2">Native Sheet Presentation</Heading><Text class="muted">Background DOM stays intact and emits unidirectional "dismiss" on close.</Text></VStack></body></html>"#;
+                    self.app.engine.present_modal_vml(
+                        self.app.tab_id,
+                        FyrePresentationHint::Sheet,
+                        "/navigation/sheet",
+                        "Sheet Presentation",
+                        vml,
+                    );
+                    return;
+                }
+                "nav-open-cover" => {
+                    let vml = r#"<!doctype rune+vml><html><head><title>FullScreenCover</title></head><body><VStack style=".gap(12)"><Heading level="2">FullScreenCover Presentation</Heading><Text class="muted">Distinct full-window modal presentation with unidirectional dismissal.</Text></VStack></body></html>"#;
+                    self.app.engine.present_modal_vml(
+                        self.app.tab_id,
+                        FyrePresentationHint::FullScreenCover,
+                        "/navigation/cover",
+                        "FullScreenCover",
+                        vml,
+                    );
+                    return;
+                }
+                "dlg-alert" => {
+                    let _ = self.app.engine.host_mut().request_dialog(
+                        self.app.tab_id,
+                        FyreDialogKind::Alert("Fyre Rune FIFO Alert queued cleanly.".to_owned()),
+                    );
+                    self.app.engine.pump_host_events();
+                    return;
+                }
+                "dlg-confirm" => {
+                    let _ = self.app.engine.host_mut().request_dialog(
+                        self.app.tab_id,
+                        FyreDialogKind::Confirm("Confirm Metal shader pipeline flush?".to_owned()),
+                    );
+                    self.app.engine.pump_host_events();
+                    return;
+                }
+                "dlg-prompt" => {
+                    let _ = self.app.engine.host_mut().request_dialog(
+                        self.app.tab_id,
+                        FyreDialogKind::Prompt {
+                            message: "Enter tag name for snapshot:".to_owned(),
+                            default_text: "v1.2.0".to_owned(),
+                        },
+                    );
+                    self.app.prompt_edit = TextEdit::new("v1.2.0");
+                    self.app.engine.pump_host_events();
+                    return;
+                }
+                "lc-disconnect" => {
+                    self.app.engine.host_mut().simulate_connection_state(
+                        self.app.tab_id,
+                        FyreConnectionState::Disconnected {
+                            reason: Some("Simulated network drop (Overlay mode)".to_owned()),
+                        },
+                    );
+                    self.app.engine.pump_host_events();
+                    return;
+                }
+                "lc-error-503" => {
+                    self.app.engine.host_mut().simulate_connection_state(
+                        self.app.tab_id,
+                        FyreConnectionState::Error {
+                            status_code: Some(503),
+                            message: "Simulated 503 Service Unavailable (Replace mode)".to_owned(),
+                            failed_url: Some("/lifecycle".to_owned()),
+                        },
+                    );
+                    self.app.engine.pump_host_events();
+                    return;
+                }
+                "lc-online" => {
+                    self.app
+                        .engine
+                        .host_mut()
+                        .simulate_connection_state(self.app.tab_id, FyreConnectionState::Connected);
+                    self.app.engine.pump_host_events();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        if let FyreUiAction::Navigate(ref path) = action {
+            self.navigate(path);
+            return;
+        }
+        if let FyreUiAction::ResolveDialog(ref resp) = action {
+            if let Ok(mut st) = self.state.lock() {
+                st.dialog_status = format!("Last dialog response: {resp:?}");
+            }
+            self.app.handle_fyre_action(action, tx);
+            if self.current_path == "/navigation" {
+                self.reload();
+            }
+            return;
+        }
+        self.app.handle_fyre_action(action, tx);
+        self.sync_current_path();
+    }
+
+    fn text_edit_mut(&mut self, node_id: FyreNodeId, initial: &str, secure: bool) -> &mut TextEdit {
+        self.app.text_edit_mut(node_id, initial, secure)
+    }
+
+    fn text_edit_ref(&self, node_id: FyreNodeId) -> Option<&TextEdit> {
+        self.app.text_edit_ref(node_id)
+    }
+
+    fn prompt_edit_mut(&mut self) -> &mut TextEdit {
+        &mut self.app.prompt_edit
+    }
+
+    fn virtual_row_key(&self, list_id: FyreNodeId, row_index: usize) -> String {
+        self.app.virtual_row_key(list_id, row_index)
+    }
+
+    fn build_virtual_row(&self, list_id: FyreNodeId, row_index: usize) -> El {
+        self.app.build_virtual_row(list_id, row_index)
+    }
+}
+
+fn register_all_showcase_routes(host: &mut LocalVmlMockHost, state: &Arc<Mutex<ShowcaseState>>) {
+    let s = Arc::clone(state);
+    host.register_route("/counter", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_counter(&s.lock().unwrap()))
+    });
+    host.register_route("/desktop-native", move |prof, accept| {
+        FyreRouteResponse::vml_for_dialect("rune", route_desktop_native(prof, accept))
+    });
+    host.register_route("/device-native", move |prof, accept| {
+        FyreRouteResponse::vml_for_dialect("rune", route_desktop_native(prof, accept))
+    });
+    host.register_route("/vss", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_vss())
+    });
+    host.register_route("/typography", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_typography())
+    });
+    let s = Arc::clone(state);
+    host.register_route("/buttons", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_buttons(&s.lock().unwrap()))
+    });
+    let s = Arc::clone(state);
+    host.register_route("/forms", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_forms(&s.lock().unwrap()))
+    });
+    let s = Arc::clone(state);
+    host.register_route("/indicators", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_indicators(&s.lock().unwrap()))
+    });
+    host.register_route("/layout", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_layout())
+    });
+    let s = Arc::clone(state);
+    host.register_route("/collections", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_collections(&s.lock().unwrap()))
+    });
+    host.register_route("/graphics", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_graphics())
+    });
+    let s = Arc::clone(state);
+    host.register_route("/animations", move |prof, _| {
+        FyreRouteResponse::vml_for_dialect(
+            "rune",
+            route_animations(&s.lock().unwrap(), prof.reduced_motion),
+        )
+    });
+    host.register_route("/media", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_media())
+    });
+    let s = Arc::clone(state);
+    host.register_route("/navigation", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_navigation(&s.lock().unwrap()))
+    });
+    host.register_route("/navigation/detail/1", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_navigation_detail(1))
+    });
+    host.register_route("/navigation/detail/2", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_navigation_detail(2))
+    });
+    let s = Arc::clone(state);
+    host.register_route("/lifecycle", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_lifecycle(&s.lock().unwrap()))
+    });
+    host.register_route("/resiliency", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_resiliency())
+    });
+    let s = Arc::clone(state);
+    host.register_route("/benchmark", move |_, _| {
+        FyreRouteResponse::vml_for_dialect("rune", route_benchmark(&s.lock().unwrap()))
+    });
+}
+
+fn host_store_snapshot(
+    host_ref: &LocalVmlMockHost,
+    tab_id: fyre_bridge::FyreTabId,
+) -> Option<fyre_rune::FyreNodeStore> {
+    host_ref
+        .node_snapshot(tab_id)
+        .map(|snap| fyre_rune::FyreNodeStore::from_subtree(&snap))
+}
+
+fn dom_id_in_host(
+    host_ref: &LocalVmlMockHost,
+    tab_id: fyre_bridge::FyreTabId,
+    node_id: FyreNodeId,
+) -> Option<String> {
+    let store = host_store_snapshot(host_ref, tab_id)?;
+    store.get(node_id).and_then(|n| n.dom_id()).map(str::to_owned)
+}
+
+fn install_showcase_input_handler(host: &mut LocalVmlMockHost, state: &Arc<Mutex<ShowcaseState>>) {
+    let s = Arc::clone(state);
+    host.on_input(move |host_ref, tab_id, event| match event {
+        FyreInputEvent::Activate { node_id } => {
+            let Some(dom_id) = dom_id_in_host(host_ref, tab_id, *node_id) else {
+                return;
+            };
+            let mut st = s.lock().unwrap();
+            match dom_id.as_str() {
+                "btn-inc" => {
+                    st.counter += 1;
+                    st.last_action = format!("Incremented to {}", st.counter);
+                    apply_counter_diff(host_ref, tab_id, &st);
+                }
+                "btn-dec" => {
+                    st.counter -= 1;
+                    st.last_action = format!("Decremented to {}", st.counter);
+                    apply_counter_diff(host_ref, tab_id, &st);
+                }
+                "btn-inc10" => {
+                    st.counter += 10;
+                    st.last_action = format!("Burst +10 -> {}", st.counter);
+                    apply_counter_diff(host_ref, tab_id, &st);
+                }
+                "btn-reset" => {
+                    st.counter = 0;
+                    st.last_action = "Counter reset to 0".to_owned();
+                    apply_counter_diff(host_ref, tab_id, &st);
+                }
+                "btn-primary-demo" | "btn-secondary-demo" | "btn-ghost-demo"
+                | "btn-destructive-demo" => {
+                    st.last_action = format!("Activated button #{dom_id}");
+                    let vml = route_buttons(&st);
+                    host_ref.load_vml(tab_id, "/buttons", &vml);
+                }
+                "btn-progress-step" => {
+                    st.progress_value = (st.progress_value + 0.1).min(1.0);
+                    let vml = route_indicators(&st);
+                    host_ref.load_vml(tab_id, "/indicators", &vml);
+                }
+                "btn-progress-reset" => {
+                    st.progress_value = 0.0;
+                    let vml = route_indicators(&st);
+                    host_ref.load_vml(tab_id, "/indicators", &vml);
+                }
+                "btn-anim-toggle" => {
+                    st.animation_expanded = !st.animation_expanded;
+                    let rm = host_ref.client_profile().reduced_motion;
+                    let vml = route_animations(&st, rm);
+                    host_ref.load_vml(tab_id, "/animations", &vml);
+                }
+                "btn-run-bench" => {
+                    let t0 = Instant::now();
+                    let mut ops = Vec::with_capacity(200);
+                    if let Some(store) = host_store_snapshot(host_ref, tab_id) {
+                        for i in 0..200usize {
+                            let cell_id = format!("bench-cell-{}", i % 8);
+                            if let Some(nid) = store.find_by_dom_id(&cell_id) {
+                                ops.push(RenderOp::SetAttribute {
+                                    node_id: nid,
+                                    name: "data-tick".to_owned(),
+                                    value: i.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    let applied = ops.len();
+                    let _ = host_ref.emit_ops(tab_id, ops);
+                    st.bench_last_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+                    st.bench_ops_applied += applied;
+                    let vml = route_benchmark(&st);
+                    host_ref.load_vml(tab_id, "/benchmark", &vml);
+                }
+                _ => {}
+            }
+        }
+        FyreInputEvent::EditControl { node_id, state: ctrl, edit_revision } => {
+            let Some(dom_id) = dom_id_in_host(host_ref, tab_id, *node_id) else {
+                return;
+            };
+            // Always echo authoritative SetControlState with `acknowledged_edit_revision`!
+            let _ = host_ref.emit_ops(
+                tab_id,
+                vec![RenderOp::SetControlState {
+                    node_id: *node_id,
+                    state: ctrl.clone(),
+                    acknowledged_edit_revision: *edit_revision,
+                }],
+            );
+            let mut st = s.lock().unwrap();
+            match (dom_id.as_str(), ctrl.clone()) {
+                ("form-name", FyreControlState::Text { value, .. }) => st.name_input = value,
+                ("form-secret", FyreControlState::Text { value, .. }) => st.password_input = value,
+                ("form-notes", FyreControlState::Text { value, .. }) => st.notes_input = value,
+                ("form-checkbox", FyreControlState::Checked(v)) => {
+                    st.checkbox_diagnostics = v;
+                    let vml = route_forms(&st);
+                    host_ref.load_vml(tab_id, "/forms", &vml);
+                }
+                ("form-toggle", FyreControlState::Checked(v)) => {
+                    st.toggle_metal_sync = v;
+                    let vml = route_forms(&st);
+                    host_ref.load_vml(tab_id, "/forms", &vml);
+                }
+                ("form-switch", FyreControlState::Checked(v)) => {
+                    st.switch_gpu_vsync = v;
+                    let vml = route_forms(&st);
+                    host_ref.load_vml(tab_id, "/forms", &vml);
+                }
+                ("form-radio-high" | "form-radio-ultra", FyreControlState::Selection(vals)) => {
+                    if let Some(v) = vals.first() {
+                        st.radio_quality = v.clone();
+                        let vml = route_forms(&st);
+                        host_ref.load_vml(tab_id, "/forms", &vml);
+                    }
+                }
+                ("form-slider", FyreControlState::Numeric { value, .. }) => {
+                    st.slider_blur = value;
+                    let vml = route_forms(&st);
+                    host_ref.load_vml(tab_id, "/forms", &vml);
+                }
+                ("form-stepper", FyreControlState::Numeric { value, .. }) => {
+                    st.stepper_columns = value.round() as i64;
+                    let vml = route_forms(&st);
+                    host_ref.load_vml(tab_id, "/forms", &vml);
+                }
+                ("form-picker", FyreControlState::Selection(vals)) => {
+                    if let Some(v) = vals.first() {
+                        st.picker_backend = v.clone();
+                        let vml = route_forms(&st);
+                        host_ref.load_vml(tab_id, "/forms", &vml);
+                    }
+                }
+                ("collections-tabs", FyreControlState::Selection(vals)) => {
+                    if let Some(v) = vals.first()
+                        && let Ok(idx) = v.parse::<usize>()
+                    {
+                        st.active_tab = idx;
+                        let vml = route_collections(&st);
+                        host_ref.load_vml(tab_id, "/collections", &vml);
+                    }
+                }
+                ("collections-disclosure", FyreControlState::Checked(v)) => {
+                    st.disclosure_expanded = v;
+                    let vml = route_collections(&st);
+                    host_ref.load_vml(tab_id, "/collections", &vml);
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    });
+}
+
+fn apply_counter_diff(
+    host_ref: &mut LocalVmlMockHost,
+    tab_id: fyre_bridge::FyreTabId,
+    st: &ShowcaseState,
+) {
+    let mut ops = Vec::new();
+    if let Some(store) = host_store_snapshot(host_ref, tab_id) {
+        if let Some(val_id) = store.find_by_dom_id("counter-value")
+            && let Some(val_node) = store.get(val_id)
+            && let Some(&txt_id) = val_node
+                .children
+                .iter()
+                .find(|&&cid| store.get(cid).is_some_and(|c| c.kind == fyre_bridge::FyreNodeKind::Text))
+        {
+            ops.push(RenderOp::SetText {
+                node_id: txt_id,
+                text: st.counter.to_string(),
+            });
+        }
+        if let Some(st_id) = store.find_by_dom_id("counter-status")
+            && let Some(st_node) = store.get(st_id)
+            && let Some(&txt_id) = st_node
+                .children
+                .iter()
+                .find(|&&cid| store.get(cid).is_some_and(|c| c.kind == fyre_bridge::FyreNodeKind::Text))
+        {
+            ops.push(RenderOp::SetText {
+                node_id: txt_id,
+                text: st.last_action.clone(),
+            });
+        }
+    }
+    if ops.is_empty() {
+        let vml = route_counter(st);
+        host_ref.load_vml(tab_id, "/counter", &vml);
+    } else {
+        let _ = host_ref.emit_ops(tab_id, ops);
+    }
+}
