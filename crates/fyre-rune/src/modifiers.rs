@@ -510,12 +510,14 @@ impl RuneResolvedStyle {
         match self.width {
             Some(RuneLength::Full) => el = el.w_full(),
             Some(RuneLength::Pct(p)) if p >= 99.5 => el = el.w_full(),
+            Some(RuneLength::Pct(p)) => el = el.w_frac((p / 100.0).clamp(0.0, 1.0)),
             Some(v) => el = el.w(v.to_px()),
             None => {}
         }
         match self.height {
             Some(RuneLength::Full) => el = el.h_full(),
             Some(RuneLength::Pct(p)) if p >= 99.5 => el = el.h_full(),
+            Some(RuneLength::Pct(p)) => el = el.h_frac((p / 100.0).clamp(0.0, 1.0)),
             Some(v) => el = el.h(v.to_px()),
             None => {}
         }
@@ -647,12 +649,14 @@ impl RuneResolvedStyle {
         if let Some(deg) = self.rotation_deg {
             el = el.rotate(deg.to_radians());
         }
-        // `self.z_index` is preserved on `RuneResolvedStyle` for paint-order layering & GeometrySnapshot.
+        if let Some(z) = self.z_index {
+            el = el.paint_order(z.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
+        }
         if !reduced_motion
             && let Some(m) = self.motion
             && let Some(spring) = m.to_spring()
         {
-            el = el.motion(spring);
+            el = el.motion(spring).animate_layout();
         }
 
         // Hover & interaction

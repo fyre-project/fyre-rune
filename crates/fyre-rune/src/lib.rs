@@ -35,6 +35,7 @@ pub const VSS_GENERIC_MEDIA_TYPE: &str = fyre_bridge::VSS_GENERIC_MEDIA_TYPE;
 pub fn rune_macos_profile() -> FyreClientProfile {
     let mut profile = FyreClientProfile::new(FYRE_DIALECT);
     profile.target = FyreTarget::Macos;
+    profile.os = "macos".to_owned();
     profile.scale = 2.0;
     profile.gpu = Some(FyreGpuBackend::Metal);
     profile.refresh_rate = Some(120);
@@ -46,6 +47,7 @@ pub fn rune_macos_profile() -> FyreClientProfile {
 pub fn rune_linux_vulkan_profile() -> FyreClientProfile {
     let mut profile = FyreClientProfile::new(FYRE_DIALECT);
     profile.target = FyreTarget::Linux;
+    profile.os = "linux".to_owned();
     profile.scale = 1.5;
     profile.gpu = Some(FyreGpuBackend::Vulkan);
     profile.refresh_rate = Some(144);
@@ -57,6 +59,7 @@ pub fn rune_linux_vulkan_profile() -> FyreClientProfile {
 pub fn rune_windows_dx12_profile() -> FyreClientProfile {
     let mut profile = FyreClientProfile::new(FYRE_DIALECT);
     profile.target = FyreTarget::Windows;
+    profile.os = "windows".to_owned();
     profile.scale = 1.25;
     profile.gpu = Some(FyreGpuBackend::Dx12);
     profile.refresh_rate = Some(60);
@@ -68,6 +71,7 @@ pub fn rune_windows_dx12_profile() -> FyreClientProfile {
 pub fn rune_ios_profile() -> FyreClientProfile {
     let mut profile = FyreClientProfile::new(FYRE_DIALECT);
     profile.target = FyreTarget::Ios;
+    profile.os = "ios".to_owned();
     profile.input = FyreInputModality::Touch;
     profile.scale = 3.0;
     profile.width = 393;
@@ -82,6 +86,7 @@ pub fn rune_ios_profile() -> FyreClientProfile {
 pub fn rune_android_profile() -> FyreClientProfile {
     let mut profile = FyreClientProfile::new(FYRE_DIALECT);
     profile.target = FyreTarget::Android;
+    profile.os = "android".to_owned();
     profile.input = FyreInputModality::Touch;
     profile.scale = 2.75;
     profile.width = 412;

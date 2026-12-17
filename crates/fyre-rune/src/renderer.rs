@@ -18,10 +18,23 @@ use fyre_bridge::{
 };
 use rune::el::{Cursor, GridTrack, GrowthSpec, ScrollSpec};
 use rune::{
-    Color, El, Family, LineCap, Path, Runtime, Shape, Spring, SurfaceFit, TextEdit, TextStyle, Tx,
-    canvas, col, el, row, rule, spacer, text, text_input,
+    Color, Drag, El, Family, Icon, LineCap, LoopSpec, Path, Phase, Runtime, Shape, Spring,
+    SurfaceFit, TextEdit, TextStyle, Transition, Tx, canvas, col, el, icon, row, rule, spacer,
+    text, text_input,
 };
 use rune_kit::{Kit, Markdown};
+
+static SPINNER_RING: Icon = Icon {
+    name: "fyre-spinner-ring",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="2" fill="none"/>"#,
+};
+
+static SPINNER_ARC: Icon = Icon {
+    name: "fyre-spinner-arc",
+    view: 16.0,
+    body: r#"<path d="M8 2A6 6 0 0 1 13.258 10.89" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>"#,
+};
 
 use crate::engine::FyreEngine;
 use crate::media::{AsyncImagePhase, FyreImageLoader, LoadedImage};
@@ -156,6 +169,7 @@ pub enum FyreUiAction {
     ToggleChecked { node_id: FyreNodeId, next_checked: bool },
     SelectValue { node_id: FyreNodeId, value: String },
     NumericValue { node_id: FyreNodeId, value: f64, min: Option<f64>, max: Option<f64>, step: Option<f64> },
+    SelectColor { node_id: FyreNodeId, color: String },
     TextEdited { node_id: FyreNodeId },
     TextSubmitted { node_id: FyreNodeId },
     DismissModal(FyreNodeId),
@@ -339,6 +353,7 @@ impl<H: FyreHost + 'static> FyreRuneAppState<H> {
             root_stack = root_stack.child(
                 col()
                     .key("fyre-lifecycle-replace")
+                    .transition(Transition::none())
                     .w_full()
                     .h_full()
                     .items_center()
@@ -366,6 +381,7 @@ impl<H: FyreHost + 'static> FyreRuneAppState<H> {
                 root_stack = root_stack.child(
                     col()
                         .key("fyre-lifecycle-overlay")
+                        .transition(Transition::none())
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                         .fill(palette.scrim)
                         .items_center()
@@ -440,12 +456,13 @@ impl<H: FyreHost + 'static> FyreRuneAppState<H> {
             panel = if is_cover {
                 panel.w_full().h_full()
             } else {
-                panel.w(560.0).max_h(520.0).radius(14.0)
+                panel.w(560.0).max_w_full().max_h(520.0).radius(14.0)
             };
 
             root_stack = root_stack.child(
                 col()
                     .key("fyre-modal-backdrop")
+                    .transition(Transition::none())
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(palette.scrim)
                     .items_center()
@@ -468,6 +485,7 @@ impl<H: FyreHost + 'static> FyreRuneAppState<H> {
                 .role("alertdialog")
                 .label(title)
                 .w(420.0)
+                .max_w_full()
                 .padding(20.0)
                 .gap(12.0)
                 .radius(12.0)
@@ -558,6 +576,7 @@ impl<H: FyreHost + 'static> FyreRuneAppState<H> {
             root_stack = root_stack.child(
                 col()
                     .key("fyre-dialog-backdrop")
+                    .transition(Transition::none())
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(palette.scrim)
                     .items_center()
@@ -640,6 +659,27 @@ impl<H: FyreHost + 'static> FyreRuneState for FyreRuneAppState<H> {
                     FyreInputEvent::EditControl {
                         node_id,
                         state: FyreControlState::Numeric { value, min, max, step },
+                        edit_revision: rev,
+                    },
+                );
+            }
+            FyreUiAction::SelectColor { node_id, color } => {
+                let rev = self
+                    .engine
+                    .session_mut(tab_id)
+                    .and_then(|s| s.store.get_mut(node_id))
+                    .map(|n| {
+                        let d = n.text_draft.get_or_insert_with(FyreTextDraftState::default);
+                        let next = crate::store::next_edit_revision(d.local_edit_revision);
+                        d.local_edit_revision = next;
+                        next
+                    })
+                    .unwrap_or(1);
+                self.engine.dispatch_input(
+                    tab_id,
+                    FyreInputEvent::EditControl {
+                        node_id,
+                        state: FyreControlState::Color(color),
                         edit_revision: rev,
                     },
                 );
@@ -734,6 +774,14 @@ impl<H: FyreHost + 'static> FyreRuneState for FyreRuneAppState<H> {
     }
 
     fn build_virtual_row(&self, list_id: FyreNodeId, row_index: usize) -> El {
+        self.build_virtual_row_for::<Self>(list_id, row_index)
+    }
+}
+
+impl<H: FyreHost + 'static> FyreRuneAppState<H> {
+    /// Builds a virtualized `<List>` / `<LazyVStack>` row bound to any outer Rune state `S`.
+    #[must_use]
+    pub fn build_virtual_row_for<S: FyreRuneState>(&self, list_id: FyreNodeId, row_index: usize) -> El {
         if let Ok(stats_map) = self.virtual_stats.lock()
             && let Some(st) = stats_map.get(&list_id)
         {
@@ -769,7 +817,7 @@ impl<H: FyreHost + 'static> FyreRuneState for FyreRuneAppState<H> {
             virtual_stats: &self.virtual_stats,
             text_edits: &self.text_edits,
         };
-        render_subtree_from_node::<Self>(&session.store, row_id, &mut ctx)
+        render_subtree_from_node::<S>(&session.store, row_id, &mut ctx)
     }
 }
 
@@ -1242,7 +1290,7 @@ fn render_builtin_element<S: FyreRuneState>(
         // =====================================================================
         "VStack" | "Group" | "Box" | "SafeArea" | "Overlay" | "NavigationStack" | "Form"
         | "ForEach" | "Template" => {
-            let mut c = col().key(key);
+            let mut c = col().key(key).min_w(0.0);
             if let Some(sp) = attr_spacing {
                 c = c.gap(sp);
             }
@@ -1255,7 +1303,7 @@ fn render_builtin_element<S: FyreRuneState>(
             c.children(children)
         }
         "HStack" | "Toolbar" => {
-            let mut r = row().key(key).items_center();
+            let mut r = row().key(key).min_w(0.0).items_center();
             if let Some(sp) = attr_spacing {
                 r = r.gap(sp);
             } else if tag == "Toolbar" && style.gap.is_none() {
@@ -1306,7 +1354,8 @@ fn render_builtin_element<S: FyreRuneState>(
                     .unwrap_or(2)
                     .clamp(1, 12)
             });
-            let tracks: Vec<GridTrack> = (0..cols).map(|_| GridTrack::fr(1.0)).collect();
+            // Use `minmax(0, 1fr)` so grid columns shrink cleanly below min-content on narrow viewports.
+            let tracks: Vec<GridTrack> = (0..cols).map(|_| GridTrack::new(0.0, 1.0)).collect();
             let gap = style
                 .gap
                 .map(|g| g.to_px())
@@ -1314,6 +1363,7 @@ fn render_builtin_element<S: FyreRuneState>(
                 .unwrap_or(12.0);
             el().key(key)
                 .w_full()
+                .min_w(0.0)
                 .grid_columns(&tracks)
                 .gaps(gap, gap)
                 .children(children)
@@ -1338,6 +1388,7 @@ fn render_builtin_element<S: FyreRuneState>(
             let mut box_el = col()
                 .key(key)
                 .w_full()
+                .min_w(0.0)
                 .gap(10.0)
                 .padding(14.0)
                 .radius(10.0)
@@ -1347,7 +1398,8 @@ fn render_builtin_element<S: FyreRuneState>(
                 box_el = box_el.child(
                     text(title.to_owned())
                         .font(TextStyle::new(13.0, 600.0))
-                        .color(p.text_muted),
+                        .color(p.text_muted)
+                        .wrap(),
                 );
             }
             box_el.children(children)
@@ -1356,6 +1408,7 @@ fn render_builtin_element<S: FyreRuneState>(
             let mut card = col()
                 .key(key)
                 .w_full()
+                .min_w(0.0)
                 .gap(10.0)
                 .padding(16.0)
                 .radius(12.0)
@@ -1365,7 +1418,8 @@ fn render_builtin_element<S: FyreRuneState>(
                 card = card.child(
                     text(title.to_owned())
                         .font(TextStyle::new(15.0, 600.0))
-                        .color(p.text_primary),
+                        .color(p.text_primary)
+                        .wrap(),
                 );
             }
             card.children(children)
@@ -1444,7 +1498,12 @@ fn render_builtin_element<S: FyreRuneState>(
             };
             let ts = style.to_text_style(14.0, 400.0);
             let col_c = style.foreground.unwrap_or(p.text_primary);
-            let mut t = text(resolved).key(key).font(ts).color(col_c);
+            let mut t = text(resolved)
+                .key(key)
+                .min_w(0.0)
+                .shrink()
+                .font(ts)
+                .color(col_c);
             if let Some(al) = style.text_align {
                 t = t.align(al.to_rune());
             }
@@ -1473,6 +1532,8 @@ fn render_builtin_element<S: FyreRuneState>(
                 .key(key)
                 .role("heading")
                 .level(level)
+                .min_w(0.0)
+                .shrink()
                 .font(ts)
                 .color(style.foreground.unwrap_or(p.text_primary))
                 .wrap()
@@ -1481,7 +1542,7 @@ fn render_builtin_element<S: FyreRuneState>(
             let content = store.collect_text_iterative(nid);
             let icon_txt = node.attr("icon").or_else(|| node.attr("systemImage"));
             let ts = style.to_text_style(13.0, 500.0);
-            let mut r = row().key(key).items_center().gap(6.0);
+            let mut r = row().key(key).min_w(0.0).items_center().gap(6.0);
             if let Some(ic) = icon_txt {
                 r = r.child(
                     text(ic.to_owned())
@@ -1491,8 +1552,11 @@ fn render_builtin_element<S: FyreRuneState>(
             }
             r.child(
                 text(content)
+                    .min_w(0.0)
+                    .shrink()
                     .font(ts)
-                    .color(style.foreground.unwrap_or(p.text_primary)),
+                    .color(style.foreground.unwrap_or(p.text_primary))
+                    .wrap(),
             )
         }
         "Badge" => {
@@ -1506,6 +1570,8 @@ fn render_builtin_element<S: FyreRuneState>(
             };
             row()
                 .key(key)
+                .w_fit()
+                .max_w_full()
                 .px(10.0)
                 .py(3.0)
                 .radius(999.0)
@@ -1554,22 +1620,28 @@ fn render_builtin_element<S: FyreRuneState>(
                 .key(key)
                 .role("link")
                 .label(label.clone())
-                .cursor(Cursor::Pointer)
-                .px(4.0)
-                .py(2.0)
+                .w_fit()
+                .max_w_full()
+                .focusable(!is_disabled)
+                .cursor(if is_disabled { Cursor::NotAllowed } else { Cursor::Pointer })
+                .px(6.0)
+                .py(4.0)
+                .radius(6.0)
                 .child(
                     text(label)
                         .font(style.to_text_style(13.5, 500.0))
                         .color(style.foreground.unwrap_or(p.sky)),
                 );
             if !is_disabled {
-                r = r.on_press(move |s: &mut S, tx: &mut Tx| {
-                    if !href.is_empty() {
-                        s.handle_fyre_action(FyreUiAction::Navigate(href.clone()), tx);
-                    } else {
-                        s.handle_fyre_action(FyreUiAction::Activate(nid), tx);
-                    }
-                });
+                r = r
+                    .hover_fill(p.secondary_bg)
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        if !href.is_empty() {
+                            s.handle_fyre_action(FyreUiAction::Navigate(href.clone()), tx);
+                        } else {
+                            s.handle_fyre_action(FyreUiAction::Activate(nid), tx);
+                        }
+                    });
             }
             r
         }
@@ -1591,6 +1663,9 @@ fn render_builtin_element<S: FyreRuneState>(
                 .key(key)
                 .role("button")
                 .label(if let Some(ref l) = a11y.label { l.clone() } else { label.clone() })
+                .w_fit()
+                .max_w_full()
+                .min_w(0.0)
                 .px(14.0)
                 .py(8.0)
                 .radius(8.0)
@@ -1603,6 +1678,7 @@ fn render_builtin_element<S: FyreRuneState>(
                 btn = btn.disabled(true).opacity(0.45).cursor(Cursor::NotAllowed);
             } else {
                 btn = btn
+                    .focusable(true)
                     .hover_fill(style.hover_bg.unwrap_or(hover_bg))
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut S, tx: &mut Tx| {
@@ -1655,6 +1731,7 @@ fn render_builtin_element<S: FyreRuneState>(
             let mut inp = text_input(edit_ref, ts)
                 .key(key)
                 .w_full()
+                .min_w(0.0)
                 .px(10.0)
                 .py(8.0)
                 .radius(8.0)
@@ -1711,22 +1788,21 @@ fn render_builtin_element<S: FyreRuneState>(
                 "Toggle" | "Switch" => {
                     let track_bg = if checked { p.accent } else { p.secondary_bg };
                     let knob = el()
+                        .key(format!("{key}-knob"))
                         .size(16.0, 16.0)
+                        .absolute(if checked { 19.0 } else { 3.0 }, 3.0)
                         .radius(999.0)
                         .fill(Color::WHITE);
-                    let mut track = row()
-                        .w(38.0)
-                        .h(22.0)
-                        .padding(3.0)
+                    let mut track = el()
+                        .key(format!("{key}-track"))
+                        .size(38.0, 22.0)
                         .radius(999.0)
                         .fill(track_bg)
                         .border(1.0, if checked { p.accent } else { p.border })
-                        .items_center();
-                    track = if checked {
-                        track.justify_end().child(knob)
-                    } else {
-                        track.justify_start().child(knob)
-                    };
+                        .child(knob);
+                    if !ctx.reduced_motion {
+                        track = track.motion(Spring::new(0.20, 0.0)).animate_layout();
+                    }
                     track
                 }
                 "Radio" => {
@@ -1766,6 +1842,7 @@ fn render_builtin_element<S: FyreRuneState>(
                 .role(role)
                 .label(label.clone())
                 .checked(checked)
+                .min_w(0.0)
                 .items_center()
                 .gap(8.0)
                 .py(4.0)
@@ -1776,24 +1853,27 @@ fn render_builtin_element<S: FyreRuneState>(
                         .color(p.text_primary),
                 );
             if !is_disabled {
-                ctrl = ctrl.cursor(Cursor::Pointer).on_press(move |s: &mut S, tx: &mut Tx| {
-                    if tag == "Radio"
-                        && let Some(ref rv) = radio_val
-                    {
-                        s.handle_fyre_action(
-                            FyreUiAction::SelectValue { node_id: nid, value: rv.clone() },
-                            tx,
-                        );
-                    } else {
-                        s.handle_fyre_action(
-                            FyreUiAction::ToggleChecked {
-                                node_id: nid,
-                                next_checked: !checked,
-                            },
-                            tx,
-                        );
-                    }
-                });
+                ctrl = ctrl
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        if tag == "Radio"
+                            && let Some(ref rv) = radio_val
+                        {
+                            s.handle_fyre_action(
+                                FyreUiAction::SelectValue { node_id: nid, value: rv.clone() },
+                                tx,
+                            );
+                        } else {
+                            s.handle_fyre_action(
+                                FyreUiAction::ToggleChecked {
+                                    node_id: nid,
+                                    next_checked: !checked,
+                                },
+                                tx,
+                            );
+                        }
+                    });
             }
             ctrl
         }
@@ -1807,70 +1887,130 @@ fn render_builtin_element<S: FyreRuneState>(
             }
             .clamp(min, max.max(min + 1e-6));
             let frac = ((val - min) / (max - min).max(1e-6)).clamp(0.0, 1.0) as f32;
-            let track_w = 180.0f32;
-            let fill_w = (track_w * frac).max(6.0);
             let next_down = (val - step).clamp(min, max);
             let next_up = (val + step).clamp(min, max);
+
+            let mut dec_btn = row()
+                .key(format!("{key}-dec"))
+                .role("button")
+                .label("Decrease slider")
+                .px(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(p.secondary_bg)
+                .border(1.0, p.border)
+                .child(text("−").color(p.text_primary));
+            let mut inc_btn = row()
+                .key(format!("{key}-inc"))
+                .role("button")
+                .label("Increase slider")
+                .px(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(p.secondary_bg)
+                .border(1.0, p.border)
+                .child(text("+").color(p.text_primary));
+            let mut track_bar = row()
+                .key(format!("{key}-track-fill-wrap"))
+                .w_full()
+                .h(8.0)
+                .radius(999.0)
+                .fill(p.secondary_bg)
+                .border(1.0, p.border)
+                .clip_soft(0.0);
+            if frac > 0.001 {
+                let mut fill_el = el()
+                    .key(format!("{key}-fill"))
+                    .h_full()
+                    .w_frac(frac)
+                    .radius(999.0)
+                    .fill(p.accent);
+                if !ctx.reduced_motion {
+                    fill_el = fill_el.motion(Spring::new(0.18, 0.0)).animate_layout();
+                }
+                track_bar = track_bar.child(fill_el);
+            }
+            let mut track_hit = row()
+                .key(format!("{key}-track"))
+                .grow(1.0)
+                .min_w(56.0)
+                .h(24.0)
+                .items_center()
+                .child(track_bar);
+
+            if !is_disabled {
+                dec_btn = dec_btn
+                    .focusable(true)
+                    .hover_fill(p.secondary_hover)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        s.handle_fyre_action(
+                            FyreUiAction::NumericValue {
+                                node_id: nid,
+                                value: next_down,
+                                min: Some(min),
+                                max: Some(max),
+                                step: Some(step),
+                            },
+                            tx,
+                        );
+                    });
+                inc_btn = inc_btn
+                    .focusable(true)
+                    .hover_fill(p.secondary_hover)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
+                        s.handle_fyre_action(
+                            FyreUiAction::NumericValue {
+                                node_id: nid,
+                                value: next_up,
+                                min: Some(min),
+                                max: Some(max),
+                                step: Some(step),
+                            },
+                            tx,
+                        );
+                    });
+                track_hit = track_hit.cursor(Cursor::Pointer).on_drag(
+                    move |s: &mut S, drag: &mut Drag, tx: &mut Tx| {
+                        if drag.cancelled || drag.w <= 1.0 {
+                            return;
+                        }
+                        if matches!(drag.phase, Phase::Down | Phase::Move | Phase::Up) {
+                            let t = f64::from((drag.x / drag.w).clamp(0.0, 1.0));
+                            let raw = min + t * (max - min);
+                            let snapped = if step > 0.0 {
+                                let steps = ((raw - min) / step).round();
+                                (min + steps * step).clamp(min, max)
+                            } else {
+                                raw.clamp(min, max)
+                            };
+                            s.handle_fyre_action(
+                                FyreUiAction::NumericValue {
+                                    node_id: nid,
+                                    value: snapped,
+                                    min: Some(min),
+                                    max: Some(max),
+                                    step: Some(step),
+                                },
+                                tx,
+                            );
+                        }
+                    },
+                );
+            }
 
             row()
                 .key(key)
                 .role("slider")
                 .range_value(val, min, max)
+                .w_full()
+                .min_w(0.0)
                 .items_center()
                 .gap(8.0)
-                .child(
-                    row()
-                        .key(format!("{key}-dec"))
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(6.0)
-                        .fill(p.secondary_bg)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |s: &mut S, tx: &mut Tx| {
-                            s.handle_fyre_action(
-                                FyreUiAction::NumericValue {
-                                    node_id: nid,
-                                    value: next_down,
-                                    min: Some(min),
-                                    max: Some(max),
-                                    step: Some(step),
-                                },
-                                tx,
-                            );
-                        })
-                        .child(text("−").color(p.text_primary)),
-                )
-                .child(
-                    row()
-                        .w(track_w)
-                        .h(8.0)
-                        .radius(999.0)
-                        .fill(p.secondary_bg)
-                        .border(1.0, p.border)
-                        .child(el().w(fill_w).h(8.0).radius(999.0).fill(p.accent)),
-                )
-                .child(
-                    row()
-                        .key(format!("{key}-inc"))
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(6.0)
-                        .fill(p.secondary_bg)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |s: &mut S, tx: &mut Tx| {
-                            s.handle_fyre_action(
-                                FyreUiAction::NumericValue {
-                                    node_id: nid,
-                                    value: next_up,
-                                    min: Some(min),
-                                    max: Some(max),
-                                    step: Some(step),
-                                },
-                                tx,
-                            );
-                        })
-                        .child(text("+").color(p.text_primary)),
-                )
+                .child(dec_btn)
+                .child(track_hit)
+                .child(inc_btn)
         }
         "Stepper" => {
             let min = node.attr("min").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
@@ -1961,6 +2101,8 @@ fn render_builtin_element<S: FyreRuneState>(
             let mut seg = row()
                 .key(key)
                 .role(if tag == "SegmentedControl" { "tablist" } else { "combobox" })
+                .w_full()
+                .min_w(0.0)
                 .gap(4.0)
                 .padding(3.0)
                 .radius(8.0)
@@ -1969,15 +2111,20 @@ fn render_builtin_element<S: FyreRuneState>(
             for (i, opt) in options.into_iter().enumerate() {
                 let active = opt == current;
                 let opt_val = opt.clone();
+                let tip_val = opt.clone();
                 seg = seg.child(
                     row()
                         .key(format!("{key}-opt-{i}"))
                         .role("option")
+                        .label(opt.clone())
                         .checked(active)
+                        .focusable(!is_disabled)
                         .grow(1.0)
+                        .min_w(0.0)
+                        .shrink()
                         .justify_center()
                         .items_center()
-                        .px(10.0)
+                        .px(6.0)
                         .py(5.0)
                         .radius(6.0)
                         .fill(if active { p.accent } else { Color::TRANSPARENT })
@@ -1993,6 +2140,10 @@ fn render_builtin_element<S: FyreRuneState>(
                         })
                         .child(
                             text(opt)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate()
+                                .help_when_truncated(tip_val)
                                 .font(TextStyle::new(12.5, if active { 600.0 } else { 400.0 }))
                                 .color(if active { p.accent_text } else { p.text_primary }),
                         ),
@@ -2002,35 +2153,52 @@ fn render_builtin_element<S: FyreRuneState>(
         }
         "ColorPicker" => {
             let swatches = ["#ff5a1f", "#38bdf8", "#10b981", "#f59e0b", "#818cf8"];
-            let current = node.attr("value").unwrap_or("#ff5a1f");
-            let mut r = row().key(key).items_center().gap(6.0);
+            let current = match node.control_state.as_ref() {
+                Some(FyreControlState::Color(c)) if !c.is_empty() => c.as_str(),
+                _ => node.attr("value").unwrap_or("#ff5a1f"),
+            };
+            let mut r = row().key(key).min_w(0.0).flex_wrap().items_center().gap(8.0);
             for (i, hex) in swatches.iter().enumerate() {
                 let c = parse_color_str(hex).unwrap_or(p.accent);
                 let active = hex.eq_ignore_ascii_case(current);
                 let chosen = (*hex).to_owned();
                 r = r.child(
                     el().key(format!("{key}-swatch-{i}"))
-                        .size(22.0, 22.0)
+                        .role("radio")
+                        .label((*hex).to_owned())
+                        .checked(active)
+                        .focusable(!is_disabled)
+                        .size(24.0, 24.0)
                         .radius(999.0)
                         .fill(c)
                         .border(if active { 2.5 } else { 1.0 }, if active { p.text_primary } else { p.border })
                         .cursor(Cursor::Pointer)
                         .on_press(move |s: &mut S, tx: &mut Tx| {
                             s.handle_fyre_action(
-                                FyreUiAction::CustomEvent {
+                                FyreUiAction::SelectColor {
                                     node_id: nid,
-                                    name: "change".to_owned(),
-                                    detail_json: Some(format!("{{\"color\":\"{chosen}\"}}")),
+                                    color: chosen.clone(),
                                 },
                                 tx,
                             );
                         }),
                 );
             }
+            let mut mono_ts = TextStyle::new(12.0, 600.0);
+            mono_ts.family = Family::SystemMono;
+            r = r.child(
+                row()
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(6.0)
+                    .fill(p.surface_alt)
+                    .border(1.0, p.border)
+                    .child(text(current.to_owned()).font(mono_ts).color(p.text_primary)),
+            );
             r
         }
         "Field" => {
-            let mut f = col().key(key).gap(6.0);
+            let mut f = col().key(key).min_w(0.0).gap(6.0);
             if style.width.is_none() && attr_w.is_none() && !style.shrink {
                 f = f.w_full();
             }
@@ -2038,7 +2206,8 @@ fn render_builtin_element<S: FyreRuneState>(
                 f = f.child(
                     text(lbl.to_owned())
                         .font(TextStyle::new(13.0, 600.0))
-                        .color(p.text_primary),
+                        .color(p.text_primary)
+                        .wrap(),
                 );
             }
             f = f.children(children);
@@ -2046,13 +2215,15 @@ fn render_builtin_element<S: FyreRuneState>(
                 f = f.child(
                     text(err.to_owned())
                         .font(TextStyle::new(12.0, 500.0))
-                        .color(p.destructive),
+                        .color(p.destructive)
+                        .wrap(),
                 );
             } else if let Some(hint) = node.attr("hint") {
                 f = f.child(
                     text(hint.to_owned())
                         .font(TextStyle::new(12.0, 400.0))
-                        .color(p.text_muted),
+                        .color(p.text_muted)
+                        .wrap(),
                 );
             }
             f
@@ -2062,38 +2233,103 @@ fn render_builtin_element<S: FyreRuneState>(
         // 5. INDICATORS, CHARTS, SHAPES & MEDIA (17)
         // =====================================================================
         "ProgressView" => {
-            let max = node.attr("max").and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.0).max(1e-6);
-            let val = node.attr("value").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+            let (val, max) = match node.control_state.as_ref() {
+                Some(FyreControlState::Numeric { value, max, .. }) => (
+                    *value,
+                    max.unwrap_or_else(|| {
+                        node.attr("max").and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.0)
+                    })
+                    .max(1e-6),
+                ),
+                _ => (
+                    node.attr("value").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0),
+                    node.attr("max").and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.0).max(1e-6),
+                ),
+            };
             let frac = (val / max).clamp(0.0, 1.0) as f32;
-            let bar_w = 320.0f32;
-            row()
+            let mut bar = row()
                 .key(key)
                 .role("progressbar")
                 .range_value(val, 0.0, max)
                 .w_full()
+                .min_w(0.0)
                 .h(10.0)
                 .radius(999.0)
                 .fill(p.secondary_bg)
                 .border(1.0, p.border)
-                .child(el().w((bar_w * frac).max(8.0)).h(10.0).radius(999.0).fill(p.accent))
+                .clip_soft(0.0);
+            if frac > 0.001 {
+                let mut fill_el = el()
+                    .key(format!("{key}-fill"))
+                    .transition(Transition::none())
+                    .h_full()
+                    .w_frac(frac)
+                    .radius(999.0)
+                    .fill(p.accent);
+                if !ctx.reduced_motion {
+                    fill_el = fill_el.motion(Spring::new(0.24, 0.0)).animate_layout();
+                }
+                bar = bar.child(fill_el);
+            }
+            bar
         }
         "Gauge" => {
-            let min = node.attr("min").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
-            let max = node.attr("max").and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.0);
-            let val = node.attr("value").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.5);
-            let pct = (((val - min) / (max - min).max(1e-6)).clamp(0.0, 1.0) * 100.0).round() as i64;
+            let (val, min, max) = match node.control_state.as_ref() {
+                Some(FyreControlState::Numeric { value, min, max, .. }) => (
+                    *value,
+                    min.unwrap_or_else(|| {
+                        node.attr("min").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0)
+                    }),
+                    max.unwrap_or_else(|| {
+                        node.attr("max").and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.0)
+                    }),
+                ),
+                _ => (
+                    node.attr("value").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.5),
+                    node.attr("min").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0),
+                    node.attr("max").and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.0),
+                ),
+            };
+            let frac = ((val - min) / (max - min).max(1e-6)).clamp(0.0, 1.0) as f32;
+            let pct = (frac * 100.0).round() as i64;
             let lbl = node.attr("label").unwrap_or("Gauge");
+
+            let sz = 28.0f32;
+            let cx = sz * 0.5;
+            let cy = sz * 0.5;
+            let rad = 10.5f32;
+            let mut ring_pts = Vec::with_capacity(37);
+            for i in 0..=36 {
+                let ang = -std::f32::consts::FRAC_PI_2 + (i as f32 / 36.0) * std::f32::consts::TAU;
+                ring_pts.push([cx + rad * ang.cos(), cy + rad * ang.sin()]);
+            }
+            let mut sh = Shape::new().stroke(ring_pts, 3.0, p.border);
+            if frac > 0.01 {
+                let steps = ((frac * 36.0).ceil() as usize).max(2);
+                let mut arc_path = Path::new();
+                for i in 0..=steps {
+                    let t = i as f32 / steps as f32;
+                    let ang = -std::f32::consts::FRAC_PI_2 + t * frac * std::f32::consts::TAU;
+                    let pt = [cx + rad * ang.cos(), cy + rad * ang.sin()];
+                    arc_path = if i == 0 { arc_path.move_to(pt) } else { arc_path.line_to(pt) };
+                }
+                sh = sh.stroke_path(&arc_path, 3.2, LineCap::Round, p.accent);
+            }
+
             row()
                 .key(key)
                 .role("meter")
                 .range_value(val, min, max)
+                .w_fit()
+                .max_w_full()
                 .px(12.0)
-                .py(8.0)
+                .py(7.0)
                 .radius(10.0)
                 .gap(8.0)
                 .items_center()
                 .fill(p.surface_alt)
                 .border(1.0, p.border)
+                .child(canvas(sh).size(sz, sz))
                 .child(
                     text(format!("{pct}%"))
                         .font(TextStyle::new(15.0, 700.0))
@@ -2107,20 +2343,38 @@ fn render_builtin_element<S: FyreRuneState>(
         }
         "Spinner" => {
             let lbl = node.attr("label").unwrap_or("Loading…");
+            let spin_sz = 16.0f32;
+            let mut arc = icon(&SPINNER_ARC, spin_sz)
+                .absolute(0.0, 0.0)
+                .color(p.accent);
+            if !ctx.reduced_motion {
+                arc = arc.looping(LoopSpec::rotation(0.9).fps(30.0));
+            }
             row()
                 .key(key)
                 .role("status")
+                .w_fit()
+                .max_w_full()
+                .min_w(0.0)
                 .items_center()
                 .gap(8.0)
                 .child(
-                    el().size(14.0, 14.0)
-                        .radius(999.0)
-                        .border(2.0, p.accent),
+                    el().size(spin_sz, spin_sz)
+                        .child(
+                            icon(&SPINNER_RING, spin_sz)
+                                .absolute(0.0, 0.0)
+                                .color(p.accent)
+                                .opacity(0.24),
+                        )
+                        .child(arc),
                 )
                 .child(
                     text(lbl.to_owned())
+                        .min_w(0.0)
+                        .shrink()
                         .font(TextStyle::new(12.5, 500.0))
-                        .color(p.text_muted),
+                        .color(p.text_muted)
+                        .wrap(),
                 )
         }
         "ContentUnavailableView" => {
@@ -2129,6 +2383,7 @@ fn render_builtin_element<S: FyreRuneState>(
             col()
                 .key(key)
                 .w_full()
+                .min_w(0.0)
                 .padding(24.0)
                 .gap(6.0)
                 .radius(12.0)
@@ -2139,12 +2394,14 @@ fn render_builtin_element<S: FyreRuneState>(
                 .child(
                     text(title.to_owned())
                         .font(TextStyle::new(15.0, 600.0))
-                        .color(p.text_primary),
+                        .color(p.text_primary)
+                        .wrap(),
                 )
                 .child(
                     text(desc.to_owned())
                         .font(TextStyle::new(13.0, 400.0))
-                        .color(p.text_muted),
+                        .color(p.text_muted)
+                        .wrap(),
                 )
         }
         "Rectangle" | "RoundedRectangle" | "Circle" | "Capsule" | "Ellipse" => {
@@ -2153,21 +2410,45 @@ fn render_builtin_element<S: FyreRuneState>(
             let fill_c = style.shape_fill.or(style.background).unwrap_or(p.accent);
             let stroke_c = style.shape_stroke.or(style.border_color);
             let stroke_w = style.shape_stroke_width.or(style.border_width).unwrap_or(2.0);
-            let radius = match tag {
-                "Rectangle" => 0.0,
-                "RoundedRectangle" => node
-                    .attr("cornerRadius")
-                    .and_then(|s| s.parse::<f32>().ok())
-                    .or(style.corner_radius)
-                    .unwrap_or(12.0),
-                "Circle" | "Capsule" | "Ellipse" => 999.0,
-                _ => 0.0,
-            };
-            let mut shape_el = el().key(key).size(w, h).fill(fill_c).radius(radius);
-            if let Some(sc) = stroke_c {
-                shape_el = shape_el.border(stroke_w, sc);
+            if tag == "Ellipse" {
+                let pad = stroke_w * 0.5 + 1.0;
+                let cx = w * 0.5;
+                let cy = h * 0.5;
+                let rx = (w * 0.5 - pad).max(2.0);
+                let ry = (h * 0.5 - pad).max(2.0);
+                let steps = 56usize;
+                let pts: Vec<[f32; 2]> = (0..steps)
+                    .map(|i| {
+                        let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+                        [cx + rx * a.cos(), cy + ry * a.sin()]
+                    })
+                    .collect();
+                let mut sh = Shape::new().fill(pts.clone(), fill_c);
+                if let Some(sc) = stroke_c {
+                    let mut closed = pts;
+                    if let Some(&first) = closed.first() {
+                        closed.push(first);
+                    }
+                    sh = sh.stroke(closed, stroke_w, sc);
+                }
+                canvas(sh).key(key).size(w, h)
+            } else {
+                let radius = match tag {
+                    "Rectangle" => 0.0,
+                    "RoundedRectangle" => node
+                        .attr("cornerRadius")
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .or(style.corner_radius)
+                        .unwrap_or(12.0),
+                    "Circle" | "Capsule" => 999.0,
+                    _ => 0.0,
+                };
+                let mut shape_el = el().key(key).size(w, h).fill(fill_c).radius(radius);
+                if let Some(sc) = stroke_c {
+                    shape_el = shape_el.border(stroke_w, sc);
+                }
+                shape_el
             }
-            shape_el
         }
         "Path" | "Canvas" | "Chart" => {
             let w = attr_w.or_else(|| style.width.map(|v| v.to_px())).unwrap_or(320.0);
@@ -2307,16 +2588,29 @@ fn render_builtin_element<S: FyreRuneState>(
         "Tab" => col().key(key).w_full().children(children),
         "DisclosureGroup" => {
             let title = node.attr("title").unwrap_or("Details");
-            let expanded = match node.control_state.as_ref() {
-                Some(FyreControlState::Checked(b)) => *b,
-                _ => node
-                    .attr("expanded")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+            let expanded = if node.control_state_explicit {
+                match node.control_state.as_ref() {
+                    Some(FyreControlState::Checked(b)) => *b,
+                    _ => node
+                        .attr("isExpanded")
+                        .or_else(|| node.attr("expanded"))
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+                }
+            } else if node.attr("isExpanded").is_some() || node.attr("checked").is_some() {
+                match node.control_state.as_ref() {
+                    Some(FyreControlState::Checked(b)) => *b,
+                    _ => false,
+                }
+            } else {
+                node.attr("expanded")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+                    || matches!(node.control_state.as_ref(), Some(FyreControlState::Checked(true)))
             };
             let arrow = if expanded { "▾" } else { "▸" };
             let mut box_el = col()
                 .key(key)
                 .w_full()
+                .min_w(0.0)
                 .gap(8.0)
                 .padding(12.0)
                 .radius(10.0)
@@ -2326,7 +2620,11 @@ fn render_builtin_element<S: FyreRuneState>(
                     row()
                         .key(format!("{key}-toggle"))
                         .role("button")
+                        .label(title.to_owned())
                         .expanded(expanded)
+                        .focusable(true)
+                        .w_full()
+                        .min_w(0.0)
                         .items_center()
                         .gap(8.0)
                         .cursor(Cursor::Pointer)
@@ -2342,8 +2640,11 @@ fn render_builtin_element<S: FyreRuneState>(
                         .child(text(arrow).color(p.accent))
                         .child(
                             text(title.to_owned())
+                                .min_w(0.0)
+                                .shrink()
                                 .font(TextStyle::new(13.5, 600.0))
-                                .color(p.text_primary),
+                                .color(p.text_primary)
+                                .wrap(),
                         ),
                 );
             if expanded {
@@ -2454,9 +2755,9 @@ fn render_builtin_element<S: FyreRuneState>(
         }
         "Tooltip" => {
             let tip = node.attr("content").unwrap_or("");
-            let mut c = col().key(key).children(children);
+            let mut c = col().key(key).w_fit().max_w_full().min_w(0.0).children(children);
             if !tip.is_empty() {
-                c = c.description(tip.to_owned());
+                c = c.help(tip.to_owned()).description(tip.to_owned());
             }
             c
         }
@@ -2465,9 +2766,13 @@ fn render_builtin_element<S: FyreRuneState>(
         // 7. ANIMATIONS & SPRINGS (3) — HONORING `reduced_motion`
         // =====================================================================
         "AnimatedBox" | "PhaseAnimator" | "KeyframeAnimator" => {
-            let mut anim_el = col().key(key).children(children);
+            let mut anim_el = col()
+                .key(key)
+                .items_center()
+                .justify_center()
+                .children(children);
             if !ctx.reduced_motion {
-                anim_el = anim_el.motion(Spring::new(0.28, 0.0));
+                anim_el = anim_el.motion(Spring::new(0.28, 0.0)).animate_layout();
             }
             anim_el
         }
@@ -2507,20 +2812,24 @@ fn render_table<S: FyreRuneState>(
     }
 
     let col_count = columns.len().max(1);
-    let tracks: Vec<GridTrack> = (0..col_count).map(|_| GridTrack::fr(1.0)).collect();
+    let tracks: Vec<GridTrack> = (0..col_count).map(|_| GridTrack::new(0.0, 1.0)).collect();
 
     let mut table = col()
         .key(key)
         .role("table")
         .w_full()
+        .min_w(0.0)
         .radius(10.0)
         .border(1.0, p.border)
-        .fill(p.surface_bg);
+        .fill(p.surface_bg)
+        .clip_soft(0.0);
 
     if !columns.is_empty() {
         let mut hdr = el()
             .w_full()
+            .min_w(0.0)
             .grid_columns(&tracks)
+            .gaps(0.0, 10.0)
             .px(12.0)
             .py(8.0)
             .fill(p.surface_alt)
@@ -2528,8 +2837,10 @@ fn render_table<S: FyreRuneState>(
         for title in columns {
             hdr = hdr.child(
                 text(title)
+                    .min_w(0.0)
                     .font(TextStyle::new(12.0, 700.0))
-                    .color(p.text_muted),
+                    .color(p.text_muted)
+                    .wrap(),
             );
         }
         table = table.child(hdr);
@@ -2543,13 +2854,16 @@ fn render_table<S: FyreRuneState>(
             .key(node_element_key(row_id, row_node.dom_id()))
             .role("row")
             .w_full()
+            .min_w(0.0)
             .grid_columns(&tracks)
+            .gaps(0.0, 10.0)
+            .items_center()
             .px(12.0)
             .py(8.0)
             .fill(if r_idx % 2 == 1 { p.surface_alt } else { p.surface_bg });
         for &cell_id in row_node.children.iter().take(col_count) {
             let cell_el = render_subtree_from_node::<S>(store, cell_id, ctx);
-            r_grid = r_grid.child(cell_el);
+            r_grid = r_grid.child(row().min_w(0.0).items_center().child(cell_el));
         }
         table = table.child(r_grid);
     }
@@ -2590,6 +2904,8 @@ fn render_tab_view<S: FyreRuneState>(
     let mut strip = row()
         .role("tablist")
         .w_full()
+        .min_w(0.0)
+        .flex_wrap()
         .gap(6.0)
         .padding(6.0)
         .fill(p.surface_alt)
@@ -2608,6 +2924,7 @@ fn render_tab_view<S: FyreRuneState>(
                 .key(format!("{key}-tab-{val}"))
                 .role("tab")
                 .checked(is_active)
+                .focusable(true)
                 .label(title.clone())
                 .px(12.0)
                 .py(6.0)
@@ -2724,6 +3041,7 @@ fn render_fault_isolated_placeholder(
     row()
         .key(key)
         .w_full()
+        .min_w(0.0)
         .padding(10.0)
         .radius(8.0)
         .gap(8.0)
@@ -2737,6 +3055,8 @@ fn render_fault_isolated_placeholder(
         )
         .child(
             text(format!("<{tag}> fault isolated (FYRE-VIEW-001): {reason}"))
+                .min_w(0.0)
+                .shrink()
                 .font(TextStyle::new(12.0, 500.0))
                 .color(p.text_primary)
                 .wrap(),

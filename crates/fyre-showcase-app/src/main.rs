@@ -28,7 +28,7 @@ use rune::el::{Cursor, ScrollSpec};
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
 use rune::{
     App, AppSpec, Color, Cx, El, Env, Family, Key, KeyEvent, MenuItem, Runtime, Shortcut, Span,
-    SurfaceFit, TextStyle, Tx, col, el, rich, row, spacer, text,
+    SurfaceFit, TextStyle, Titlebar, Tx, col, el, rich, row, spacer, text,
 };
 
 struct CliArgs {
@@ -93,7 +93,14 @@ fn parse_cli_args() -> CliArgs {
     cfg
 }
 
-fn render_showcase_shell(ctrl: &ShowcaseController, _cx: &mut Cx<ShowcaseController>) -> El {
+fn render_showcase_shell(ctrl: &ShowcaseController, cx: &mut Cx<ShowcaseController>) -> El {
+    cx.reduced_motion(ctrl.app.engine.reduced_motion());
+    let insets = cx.chrome_insets();
+    let (win_w, _win_h) = cx.window_size();
+    let compact_window = win_w > 0.0 && win_w < 1060.0;
+    let sidebar_w = if compact_window { 212.0 } else { 238.0 };
+    let inspector_w = if compact_window { 340.0 } else { 420.0 };
+
     let scheme = ctrl.color_scheme();
     let p = RuneThemePalette::for_scheme(scheme);
     let sidebar_bg = if p.dark {
@@ -206,6 +213,7 @@ fn render_showcase_shell(ctrl: &ShowcaseController, _cx: &mut Cx<ShowcaseControl
             .on_press(move |s: &mut ShowcaseController, tx: &mut Tx| {
                 s.navigate(path);
                 tx.set_title(format!("Fyre Rune — {title}"));
+                tx.instant();
             });
 
         item = item.child(
@@ -222,17 +230,26 @@ fn render_showcase_shell(ctrl: &ShowcaseController, _cx: &mut Cx<ShowcaseControl
         route_list = route_list.child(item);
     }
 
-    let sidebar = col()
+    let mut sidebar = col()
         .key("showcase-sidebar")
-        .w(238.0)
+        .w(sidebar_w)
         .h_full()
         .min_h(0.0)
         .fill(sidebar_bg)
-        .border(1.0, p.border)
-        .child(sidebar_header)
-        .child(route_list);
+        .border(1.0, p.border);
+    if insets.leading > 0.0 || insets.top > 0.0 {
+        let drag_h = insets.height.max(38.0).max(insets.top);
+        sidebar = sidebar.child(
+            row()
+                .key("sidebar-titlebar-drag")
+                .w_full()
+                .h(drag_h)
+                .window_drag(),
+        );
+    }
+    let sidebar = sidebar.child(sidebar_header).child(route_list);
 
-    // 2. Top Toolbar (50px)
+    // 2. Top Toolbar (50px + draggable window region + trailing OS caption inset)
     let can_back = ctrl
         .app
         .engine
@@ -247,20 +264,26 @@ fn render_showcase_shell(ctrl: &ShowcaseController, _cx: &mut Cx<ShowcaseControl
     let toolbar = row()
         .key("showcase-toolbar")
         .w_full()
-        .h(50.0)
-        .px(14.0)
+        .h(50.0 + insets.top)
+        .pt(insets.top)
+        .pl(14.0)
+        .pr(insets.trailing.max(14.0))
         .gap(8.0)
         .items_center()
         .fill(toolbar_bg)
         .border(1.0, p.border)
-        .child(toolbar_btn("toolbar-back", "←", can_back, p, |s, _| {
+        .window_drag()
+        .child(toolbar_btn("toolbar-back", "←", can_back, p, |s, tx| {
             let _ = s.go_back();
+            tx.instant();
         }))
-        .child(toolbar_btn("toolbar-fwd", "→", can_fwd, p, |s, _| {
+        .child(toolbar_btn("toolbar-fwd", "→", can_fwd, p, |s, tx| {
             let _ = s.go_forward();
+            tx.instant();
         }))
-        .child(toolbar_btn("toolbar-reload", "↻", true, p, |s, _| {
+        .child(toolbar_btn("toolbar-reload", "↻", true, p, |s, tx| {
             s.reload();
+            tx.instant();
         }))
         .child(
             row()
@@ -311,6 +334,7 @@ fn render_showcase_shell(ctrl: &ShowcaseController, _cx: &mut Cx<ShowcaseControl
                 .on_press(|s: &mut ShowcaseController, tx: &mut Tx| {
                     s.toggle_theme();
                     s.app.engine.flush_side_effects_to_tx::<ShowcaseController>(tx);
+                    tx.instant();
                 })
                 .child(
                     text(if p.dark { "☀ Light" } else { "☾ Dark" })
@@ -346,6 +370,7 @@ fn render_showcase_shell(ctrl: &ShowcaseController, _cx: &mut Cx<ShowcaseControl
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .min_w(0.0)
         .child(
             col()
                 .key("showcase-viewport")
@@ -353,13 +378,14 @@ fn render_showcase_shell(ctrl: &ShowcaseController, _cx: &mut Cx<ShowcaseControl
                 .h_full()
                 .min_h(0.0)
                 .min_w(0.0)
+                .mount_whole()
                 .fill(p.canvas_bg)
                 .child(live_vml_tree),
         );
 
-    // 4. Optional 3-Tab Monospace Syntax-Highlighted Source Inspector (420px)
+    // 4. Optional 3-Tab Monospace Syntax-Highlighted Source Inspector
     if ctrl.inspector_open {
-        workspace_row = workspace_row.child(render_source_inspector(ctrl, p));
+        workspace_row = workspace_row.child(render_source_inspector(ctrl, p, inspector_w));
     }
 
     row()
@@ -415,7 +441,7 @@ fn toolbar_btn(
     )
 }
 
-fn render_source_inspector(ctrl: &ShowcaseController, p: RuneThemePalette) -> El {
+fn render_source_inspector(ctrl: &ShowcaseController, p: RuneThemePalette, width: f32) -> El {
     let panel_bg = if p.dark {
         Color::srgb(0x0c1222)
     } else {
@@ -429,6 +455,7 @@ fn render_source_inspector(ctrl: &ShowcaseController, p: RuneThemePalette) -> El
 
     let mut tab_bar = row()
         .w_full()
+        .flex_wrap()
         .px(10.0)
         .py(8.0)
         .gap(6.0)
@@ -503,34 +530,58 @@ fn render_source_inspector(ctrl: &ShowcaseController, p: RuneThemePalette) -> El
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .min_w(0.0)
         .padding(12.0)
-        .gap(1.0)
+        .gap(2.0)
         .fill(code_bg)
+        .clip_soft(0.0)
         .scroll(ScrollSpec::default());
 
     for (idx, line) in source.lines().enumerate() {
         let tokens = tokenize_source_line(line, is_vml);
-        let mut flat = String::with_capacity(line.len() + 6);
-        let num_str = format!("{:>3}  ", idx + 1);
-        let num_len = num_str.len();
-        flat.push_str(&num_str);
-
-        let mut spans = vec![Span::new(0, num_len).color(p.text_muted).mono()];
+        let num_str = format!("{:>3}", idx + 1);
+        let mut code_str = String::with_capacity(line.len());
+        let mut spans = Vec::with_capacity(tokens.len());
         for tok in tokens {
-            let start = flat.len();
-            flat.push_str(&tok.text);
-            let end = flat.len();
+            let start = code_str.len();
+            code_str.push_str(&tok.text);
+            let end = code_str.len();
             let c = syntax_color(tok.kind, p.dark);
             spans.push(Span::new(start, end).color(c).mono());
         }
-        code_lines = code_lines.child(rich(flat, spans).font(code_style).color(p.text_primary));
+        if code_str.is_empty() {
+            code_str.push(' ');
+        }
+        code_lines = code_lines.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .items_start()
+                .child(
+                    text(num_str)
+                        .w(24.0)
+                        .font(code_style)
+                        .color(p.text_muted),
+                )
+                .child(
+                    rich(code_str, spans)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .shrink()
+                        .font(code_style)
+                        .color(p.text_primary)
+                        .wrap(),
+                ),
+        );
     }
 
     col()
         .key("source-inspector-panel")
-        .w(424.0)
+        .w(width)
         .h_full()
         .min_h(0.0)
+        .clip_soft(0.0)
         .fill(panel_bg)
         .border(1.0, p.border)
         .child(tab_bar)
@@ -726,6 +777,7 @@ fn handle_global_key(state: &mut ShowcaseController, ev: &KeyEvent, tx: &mut Tx)
             match t.to_ascii_lowercase().as_str() {
                 "r" => {
                     state.reload();
+                    tx.instant();
                     return true;
                 }
                 "i" => {
@@ -738,6 +790,7 @@ fn handle_global_key(state: &mut ShowcaseController, ev: &KeyEvent, tx: &mut Tx)
                         .app
                         .engine
                         .flush_side_effects_to_tx::<ShowcaseController>(tx);
+                    tx.instant();
                     return true;
                 }
                 _ => {}
@@ -772,8 +825,9 @@ fn main() {
     spec.min_size = Some((920.0, 620.0));
     spec.on_key = Some(handle_global_key);
 
-    let mut reload_item = MenuItem::new("Reload Route", |s: &mut ShowcaseController, _| {
+    let mut reload_item = MenuItem::new("Reload Route", |s: &mut ShowcaseController, tx| {
         s.reload();
+        tx.instant();
     })
     .menu("View");
     if let Ok(sc) = "cmd+r".parse::<Shortcut>() {
@@ -792,6 +846,7 @@ fn main() {
     let mut theme_item = MenuItem::new("Toggle Light / Dark Theme", |s: &mut ShowcaseController, tx| {
         s.toggle_theme();
         s.app.engine.flush_side_effects_to_tx::<ShowcaseController>(tx);
+        tx.instant();
     })
     .menu("View");
     if let Ok(sc) = "cmd+t".parse::<Shortcut>() {
@@ -799,6 +854,7 @@ fn main() {
     }
 
     App::new(spec)
+        .titlebar(Titlebar::new(40.0))
         .with_state(initial)
         .menu_item(reload_item)
         .menu_item(inspector_item)

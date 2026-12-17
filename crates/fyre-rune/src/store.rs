@@ -172,6 +172,8 @@ pub struct FyreNode {
     pub inline_style: Option<String>,
     pub resolved_styles: Vec<String>,
     pub control_state: Option<FyreControlState>,
+    /// `true` once an explicit `RenderOp::SetControlState` has mutated `control_state`.
+    pub control_state_explicit: bool,
     pub interaction_states: FyreInteractionStates,
     pub text_draft: Option<FyreTextDraftState>,
 }
@@ -190,6 +192,7 @@ impl FyreNode {
             inline_style: None,
             resolved_styles: Vec::new(),
             control_state: None,
+            control_state_explicit: false,
             interaction_states: FyreInteractionStates::default(),
             text_draft: None,
         }
@@ -535,6 +538,7 @@ impl FyreNodeStore {
                     );
                 };
                 node.control_state = Some(state.clone());
+                node.control_state_explicit = true;
                 if let FyreControlState::Text { .. } = state {
                     let draft = node.text_draft.get_or_insert_with(|| {
                         FyreTextDraftState::from_committed(

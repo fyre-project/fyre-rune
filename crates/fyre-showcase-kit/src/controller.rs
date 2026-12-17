@@ -460,6 +460,7 @@ impl FyreRuneState for ShowcaseController {
                     self.app.engine.update_profile(p);
                     self.reload();
                     self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    tx.instant();
                     return;
                 }
                 "preset-vulkan" => {
@@ -468,6 +469,7 @@ impl FyreRuneState for ShowcaseController {
                     self.app.engine.update_profile(p);
                     self.reload();
                     self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    tx.instant();
                     return;
                 }
                 "preset-dx12" => {
@@ -476,6 +478,7 @@ impl FyreRuneState for ShowcaseController {
                     self.app.engine.update_profile(p);
                     self.reload();
                     self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    tx.instant();
                     return;
                 }
                 "preset-ios" => {
@@ -484,6 +487,7 @@ impl FyreRuneState for ShowcaseController {
                     self.app.engine.update_profile(p);
                     self.reload();
                     self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    tx.instant();
                     return;
                 }
                 "preset-android" => {
@@ -492,39 +496,66 @@ impl FyreRuneState for ShowcaseController {
                     self.app.engine.update_profile(p);
                     self.reload();
                     self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    tx.instant();
                     return;
                 }
                 "preset-toggle-theme" => {
                     self.toggle_theme();
                     self.app.engine.flush_side_effects_to_tx::<Self>(tx);
+                    tx.instant();
                     return;
                 }
                 "btn-toggle-reduced-motion" => {
                     let mut p = self.app.engine.profile();
                     p.reduced_motion = !p.reduced_motion;
+                    let rm = p.reduced_motion;
                     self.app.engine.update_profile(p);
-                    self.reload();
+                    let rm_label = if rm {
+                        "Reduced Motion ACTIVE (instant snap, 0ms spring bypass)"
+                    } else {
+                        "Full Motion enabled (analytic Rune Spring physics)"
+                    };
+                    let spinner_label = if rm {
+                        "Reduced Motion Active (0ms snap)"
+                    } else {
+                        "Active Spring Motion"
+                    };
+                    let mut ops = Vec::new();
+                    if let Some(store) = host_store_snapshot(self.app.engine.host(), self.app.tab_id) {
+                        push_set_text_by_id(&store, "anim-rm-label", rm_label, &mut ops);
+                        push_set_attr_by_id(&store, "anim-spinner", "label", spinner_label, &mut ops);
+                    }
+                    if ops.is_empty() {
+                        self.reload();
+                    } else {
+                        let _ = self.app.engine.host_mut().emit_ops(self.app.tab_id, ops);
+                        self.app.engine.pump_host_events();
+                    }
                     return;
                 }
                 "nav-push-detail1" => {
                     self.navigate("/navigation/detail/1");
+                    tx.instant();
                     return;
                 }
                 "nav-push-detail2" => {
                     self.navigate("/navigation/detail/2");
+                    tx.instant();
                     return;
                 }
                 "nav-go-back" => {
                     self.go_back();
+                    tx.instant();
                     return;
                 }
                 "nav-pop-root" => {
                     let _ = self.app.engine.pop_to_root(self.app.tab_id);
                     self.sync_current_path();
+                    tx.instant();
                     return;
                 }
                 "nav-open-sheet" => {
-                    let vml = r#"<!doctype rune+vml><html><head><title>Rune Sheet Modal</title></head><body><VStack style=".gap(12)"><Heading level="2">Native Sheet Presentation</Heading><Text class="muted">Background DOM stays intact and emits unidirectional "dismiss" on close.</Text></VStack></body></html>"#;
+                    let vml = r#"<!doctype rune+vml><vml><head><title>Rune Sheet Modal</title><link rel="stylesheet" href="/styles/rune.vss" type="text/rune+vss" /></head><body><VStack style=".gap(12)"><Heading level="2">Native Sheet Presentation</Heading><Text class="muted">Background DOM stays intact and emits unidirectional "dismiss" on close.</Text></VStack></body></vml>"#;
                     self.app.engine.present_modal_vml(
                         self.app.tab_id,
                         FyrePresentationHint::Sheet,
@@ -535,7 +566,7 @@ impl FyreRuneState for ShowcaseController {
                     return;
                 }
                 "nav-open-cover" => {
-                    let vml = r#"<!doctype rune+vml><html><head><title>FullScreenCover</title></head><body><VStack style=".gap(12)"><Heading level="2">FullScreenCover Presentation</Heading><Text class="muted">Distinct full-window modal presentation with unidirectional dismissal.</Text></VStack></body></html>"#;
+                    let vml = r#"<!doctype rune+vml><vml><head><title>FullScreenCover</title><link rel="stylesheet" href="/styles/rune.vss" type="text/rune+vss" /></head><body><VStack style=".gap(12)"><Heading level="2">FullScreenCover Presentation</Heading><Text class="muted">Distinct full-window modal presentation with unidirectional dismissal.</Text></VStack></body></vml>"#;
                     self.app.engine.present_modal_vml(
                         self.app.tab_id,
                         FyrePresentationHint::FullScreenCover,
@@ -574,6 +605,11 @@ impl FyreRuneState for ShowcaseController {
                     return;
                 }
                 "lc-disconnect" => {
+                    let msg = "Disconnected (Overlay) · Underlying DOM preserved".to_owned();
+                    if let Ok(mut st) = self.state.lock() {
+                        st.lifecycle_status = msg.clone();
+                    }
+                    emit_text_update_on_host(self.app.engine.host_mut(), self.app.tab_id, "lc-status", &msg);
                     self.app.engine.host_mut().simulate_connection_state(
                         self.app.tab_id,
                         FyreConnectionState::Disconnected {
@@ -584,6 +620,11 @@ impl FyreRuneState for ShowcaseController {
                     return;
                 }
                 "lc-error-503" => {
+                    let msg = "Error 503 (Replace) · Full-view recovery template active".to_owned();
+                    if let Ok(mut st) = self.state.lock() {
+                        st.lifecycle_status = msg.clone();
+                    }
+                    emit_text_update_on_host(self.app.engine.host_mut(), self.app.tab_id, "lc-status", &msg);
                     self.app.engine.host_mut().simulate_connection_state(
                         self.app.tab_id,
                         FyreConnectionState::Error {
@@ -596,10 +637,15 @@ impl FyreRuneState for ShowcaseController {
                     return;
                 }
                 "lc-online" => {
+                    let msg = "Online · Connected to origin (all templates cleared)".to_owned();
+                    if let Ok(mut st) = self.state.lock() {
+                        st.lifecycle_status = msg.clone();
+                    }
                     self.app
                         .engine
                         .host_mut()
                         .simulate_connection_state(self.app.tab_id, FyreConnectionState::Connected);
+                    emit_text_update_on_host(self.app.engine.host_mut(), self.app.tab_id, "lc-status", &msg);
                     self.app.engine.pump_host_events();
                     return;
                 }
@@ -609,15 +655,29 @@ impl FyreRuneState for ShowcaseController {
 
         if let FyreUiAction::Navigate(ref path) = action {
             self.navigate(path);
+            tx.instant();
+            return;
+        }
+        if let FyreUiAction::LifecycleAction(ref act) = action {
+            let msg = format!("Online · Recovered via lifecycle action '{act}'");
+            if let Ok(mut st) = self.state.lock() {
+                st.lifecycle_status = msg.clone();
+            }
+            self.app.handle_fyre_action(action, tx);
+            emit_text_update_on_host(self.app.engine.host_mut(), self.app.tab_id, "lc-status", &msg);
+            self.app.engine.pump_host_events();
+            self.sync_current_path();
             return;
         }
         if let FyreUiAction::ResolveDialog(ref resp) = action {
+            let status = format!("Last dialog response: {resp:?}");
             if let Ok(mut st) = self.state.lock() {
-                st.dialog_status = format!("Last dialog response: {resp:?}");
+                st.dialog_status = status.clone();
             }
             self.app.handle_fyre_action(action, tx);
             if self.current_path == "/navigation" {
-                self.reload();
+                emit_text_update_on_host(self.app.engine.host_mut(), self.app.tab_id, "dlg-status", &status);
+                self.app.engine.pump_host_events();
             }
             return;
         }
@@ -642,7 +702,7 @@ impl FyreRuneState for ShowcaseController {
     }
 
     fn build_virtual_row(&self, list_id: FyreNodeId, row_index: usize) -> El {
-        self.app.build_virtual_row(list_id, row_index)
+        self.app.build_virtual_row_for::<Self>(list_id, row_index)
     }
 }
 
@@ -768,126 +828,369 @@ fn install_showcase_input_handler(host: &mut LocalVmlMockHost, state: &Arc<Mutex
                 "btn-primary-demo" | "btn-secondary-demo" | "btn-ghost-demo"
                 | "btn-destructive-demo" => {
                     st.last_action = format!("Activated button #{dom_id}");
-                    let vml = route_buttons(&st);
-                    host_ref.load_vml(tab_id, "/buttons", &vml);
+                    let mut ops = Vec::new();
+                    if let Some(store) = host_store_snapshot(host_ref, tab_id) {
+                        push_set_text_by_id(&store, "button-last-action", &st.last_action, &mut ops);
+                    }
+                    if ops.is_empty() {
+                        let vml = route_buttons(&st);
+                        host_ref.load_vml(tab_id, "/buttons", &vml);
+                    } else {
+                        let _ = host_ref.emit_ops(tab_id, ops);
+                    }
                 }
                 "btn-progress-step" => {
                     st.progress_value = (st.progress_value + 0.1).min(1.0);
-                    let vml = route_indicators(&st);
-                    host_ref.load_vml(tab_id, "/indicators", &vml);
+                    apply_indicators_diff(host_ref, tab_id, &st);
                 }
                 "btn-progress-reset" => {
                     st.progress_value = 0.0;
-                    let vml = route_indicators(&st);
-                    host_ref.load_vml(tab_id, "/indicators", &vml);
+                    apply_indicators_diff(host_ref, tab_id, &st);
                 }
                 "btn-anim-toggle" => {
                     st.animation_expanded = !st.animation_expanded;
-                    let rm = host_ref.client_profile().reduced_motion;
-                    let vml = route_animations(&st, rm);
-                    host_ref.load_vml(tab_id, "/animations", &vml);
+                    let box_style = if st.animation_expanded {
+                        ".size(360, 76) .background(#ff5a1f) .cornerRadius(16) .padding(14) .shadow(lg) .motion(bouncy)"
+                    } else {
+                        ".size(220, 54) .background(#0369a1) .cornerRadius(8) .padding(10) .shadow(sm) .motion(snappy)"
+                    };
+                    let state_txt = if st.animation_expanded {
+                        "Expanded Spring Surface (360×76)"
+                    } else {
+                        "Compact Surface (220×54)"
+                    };
+                    let mut ops = Vec::new();
+                    if let Some(store) = host_store_snapshot(host_ref, tab_id) {
+                        push_set_attr_by_id(&store, "anim-target", "style", box_style, &mut ops);
+                        push_set_text_by_id(&store, "anim-target-label", state_txt, &mut ops);
+                    }
+                    if ops.is_empty() {
+                        let rm = host_ref.client_profile().reduced_motion;
+                        let vml = route_animations(&st, rm);
+                        host_ref.load_vml(tab_id, "/animations", &vml);
+                    } else {
+                        let _ = host_ref.emit_ops(tab_id, ops);
+                    }
                 }
                 "btn-run-bench" => {
                     let t0 = Instant::now();
-                    let mut ops = Vec::with_capacity(200);
+                    let mut ops = Vec::with_capacity(210);
+                    let base_tick = st.bench_ops_applied;
                     if let Some(store) = host_store_snapshot(host_ref, tab_id) {
                         for i in 0..200usize {
-                            let cell_id = format!("bench-cell-{}", i % 8);
+                            let cell_idx = i % 8;
+                            let cell_id = format!("bench-cell-{cell_idx}");
+                            let tick = base_tick + i + 1;
                             if let Some(nid) = store.find_by_dom_id(&cell_id) {
                                 ops.push(RenderOp::SetAttribute {
                                     node_id: nid,
                                     name: "data-tick".to_owned(),
-                                    value: i.to_string(),
+                                    value: tick.to_string(),
                                 });
                             }
+                            st.bench_cell_ticks[cell_idx] = tick;
                         }
+                        let applied = ops.len();
+                        let _ = host_ref.emit_ops(tab_id, ops);
+                        st.bench_last_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+                        st.bench_ops_applied += applied;
+
+                        let mut ui_ops = Vec::with_capacity(10);
+                        for cell_idx in 0..8usize {
+                            let cell_id = format!("bench-cell-{cell_idx}");
+                            let label = format!(
+                                "Cell {cell_idx:02} · tick {}",
+                                st.bench_cell_ticks[cell_idx]
+                            );
+                            push_set_text_by_id(&store, &cell_id, &label, &mut ui_ops);
+                        }
+                        push_set_text_by_id(
+                            &store,
+                            "bench-latency",
+                            &format!("{:.1} µs", st.bench_last_us),
+                            &mut ui_ops,
+                        );
+                        push_set_text_by_id(
+                            &store,
+                            "bench-ops",
+                            &format!("Total benchmark ops applied: {}", st.bench_ops_applied),
+                            &mut ui_ops,
+                        );
+                        if !ui_ops.is_empty() {
+                            let _ = host_ref.emit_ops(tab_id, ui_ops);
+                        }
+                    } else {
+                        let vml = route_benchmark(&st);
+                        host_ref.load_vml(tab_id, "/benchmark", &vml);
                     }
-                    let applied = ops.len();
-                    let _ = host_ref.emit_ops(tab_id, ops);
-                    st.bench_last_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
-                    st.bench_ops_applied += applied;
-                    let vml = route_benchmark(&st);
-                    host_ref.load_vml(tab_id, "/benchmark", &vml);
                 }
                 _ => {}
             }
         }
         FyreInputEvent::EditControl { node_id, state: ctrl, edit_revision } => {
-            let Some(dom_id) = dom_id_in_host(host_ref, tab_id, *node_id) else {
+            let Some(store) = host_store_snapshot(host_ref, tab_id) else {
                 return;
             };
-            // Always echo authoritative SetControlState with `acknowledged_edit_revision`!
-            let _ = host_ref.emit_ops(
-                tab_id,
-                vec![RenderOp::SetControlState {
+            let Some(dom_id) = store.get(*node_id).and_then(|n| n.dom_id()).map(str::to_owned) else {
+                return;
+            };
+            let mut st = s.lock().unwrap();
+            let mut ops = Vec::new();
+            let is_radio = matches!(dom_id.as_str(), "form-radio-high" | "form-radio-ultra");
+            if !is_radio {
+                // Always echo authoritative SetControlState with `acknowledged_edit_revision`!
+                ops.push(RenderOp::SetControlState {
                     node_id: *node_id,
                     state: ctrl.clone(),
                     acknowledged_edit_revision: *edit_revision,
-                }],
-            );
-            let mut st = s.lock().unwrap();
+                });
+            }
             match (dom_id.as_str(), ctrl.clone()) {
                 ("form-name", FyreControlState::Text { value, .. }) => st.name_input = value,
                 ("form-secret", FyreControlState::Text { value, .. }) => st.password_input = value,
                 ("form-notes", FyreControlState::Text { value, .. }) => st.notes_input = value,
                 ("form-checkbox", FyreControlState::Checked(v)) => {
                     st.checkbox_diagnostics = v;
-                    let vml = route_forms(&st);
-                    host_ref.load_vml(tab_id, "/forms", &vml);
+                    push_set_text_by_id(&store, "form-live-summary", &st.form_summary(), &mut ops);
                 }
                 ("form-toggle", FyreControlState::Checked(v)) => {
                     st.toggle_metal_sync = v;
-                    let vml = route_forms(&st);
-                    host_ref.load_vml(tab_id, "/forms", &vml);
+                    push_set_text_by_id(&store, "form-live-summary", &st.form_summary(), &mut ops);
                 }
                 ("form-switch", FyreControlState::Checked(v)) => {
                     st.switch_gpu_vsync = v;
-                    let vml = route_forms(&st);
-                    host_ref.load_vml(tab_id, "/forms", &vml);
+                    push_set_text_by_id(&store, "form-live-summary", &st.form_summary(), &mut ops);
                 }
                 ("form-radio-high" | "form-radio-ultra", FyreControlState::Selection(vals)) => {
                     if let Some(v) = vals.first() {
                         st.radio_quality = v.clone();
-                        let vml = route_forms(&st);
-                        host_ref.load_vml(tab_id, "/forms", &vml);
+                        if let Some(high_id) = store.find_by_dom_id("form-radio-high") {
+                            ops.push(RenderOp::SetControlState {
+                                node_id: high_id,
+                                state: FyreControlState::Checked(v == "high"),
+                                acknowledged_edit_revision: if high_id == *node_id { *edit_revision } else { 0 },
+                            });
+                        }
+                        if let Some(ultra_id) = store.find_by_dom_id("form-radio-ultra") {
+                            ops.push(RenderOp::SetControlState {
+                                node_id: ultra_id,
+                                state: FyreControlState::Checked(v == "ultra"),
+                                acknowledged_edit_revision: if ultra_id == *node_id { *edit_revision } else { 0 },
+                            });
+                        }
+                        push_set_text_by_id(
+                            &store,
+                            "form-radio-status",
+                            &format!("Active quality: {}", st.radio_quality),
+                            &mut ops,
+                        );
+                        push_set_text_by_id(&store, "form-live-summary", &st.form_summary(), &mut ops);
                     }
                 }
                 ("form-slider", FyreControlState::Numeric { value, .. }) => {
                     st.slider_blur = value;
-                    let vml = route_forms(&st);
-                    host_ref.load_vml(tab_id, "/forms", &vml);
+                    let pct = (value * 100.0).round() as i64;
+                    push_set_attr_by_id(
+                        &store,
+                        "form-slider-field",
+                        "label",
+                        &format!("Surface Blur ({pct}%)"),
+                        &mut ops,
+                    );
+                    push_set_text_by_id(&store, "form-live-summary", &st.form_summary(), &mut ops);
                 }
                 ("form-stepper", FyreControlState::Numeric { value, .. }) => {
                     st.stepper_columns = value.round() as i64;
-                    let vml = route_forms(&st);
-                    host_ref.load_vml(tab_id, "/forms", &vml);
+                    push_set_attr_by_id(
+                        &store,
+                        "form-stepper-field",
+                        "label",
+                        &format!("Grid Columns ({})", st.stepper_columns),
+                        &mut ops,
+                    );
+                    push_set_text_by_id(&store, "form-live-summary", &st.form_summary(), &mut ops);
                 }
                 ("form-picker", FyreControlState::Selection(vals)) => {
                     if let Some(v) = vals.first() {
                         st.picker_backend = v.clone();
-                        let vml = route_forms(&st);
-                        host_ref.load_vml(tab_id, "/forms", &vml);
+                        push_set_attr_by_id(
+                            &store,
+                            "form-picker-field",
+                            "label",
+                            &format!("Preferred GPU ({})", st.picker_backend),
+                            &mut ops,
+                        );
+                        push_set_text_by_id(&store, "form-live-summary", &st.form_summary(), &mut ops);
                     }
+                }
+                ("form-color", FyreControlState::Color(hex)) => {
+                    st.accent_color = hex.clone();
+                    push_set_attr_by_id(&store, "form-color", "value", &hex, &mut ops);
+                    push_set_attr_by_id(
+                        &store,
+                        "form-color-field",
+                        "label",
+                        &format!("Accent Swatch ({hex})"),
+                        &mut ops,
+                    );
+                    push_set_attr_by_id(
+                        &store,
+                        "form-accent-badge",
+                        "style",
+                        &format!(".background({hex}) .foregroundStyle(#ffffff)"),
+                        &mut ops,
+                    );
+                    push_set_text_by_id(
+                        &store,
+                        "form-accent-badge",
+                        &format!("Accent: {hex}"),
+                        &mut ops,
+                    );
+                    push_set_text_by_id(&store, "form-live-summary", &st.form_summary(), &mut ops);
                 }
                 ("collections-tabs", FyreControlState::Selection(vals)) => {
                     if let Some(v) = vals.first()
                         && let Ok(idx) = v.parse::<usize>()
                     {
                         st.active_tab = idx;
-                        let vml = route_collections(&st);
-                        host_ref.load_vml(tab_id, "/collections", &vml);
+                        push_set_attr_by_id(&store, "collections-tabs", "selected", v, &mut ops);
+                        push_set_attr_by_id(&store, "collections-tabs", "value", v, &mut ops);
                     }
                 }
                 ("collections-disclosure", FyreControlState::Checked(v)) => {
                     st.disclosure_expanded = v;
-                    let vml = route_collections(&st);
-                    host_ref.load_vml(tab_id, "/collections", &vml);
+                    let b = if v { "true" } else { "false" };
+                    push_set_attr_by_id(&store, "collections-disclosure", "expanded", b, &mut ops);
+                    push_set_attr_by_id(&store, "collections-disclosure", "isExpanded", b, &mut ops);
                 }
                 _ => {}
+            }
+            if !ops.is_empty() {
+                let _ = host_ref.emit_ops(tab_id, ops);
             }
         }
         _ => {}
     });
+}
+
+fn push_set_text_by_id(
+    store: &fyre_rune::FyreNodeStore,
+    dom_id: &str,
+    new_text: &str,
+    ops: &mut Vec<RenderOp>,
+) {
+    if let Some(el_id) = store.find_by_dom_id(dom_id)
+        && let Some(el_node) = store.get(el_id)
+        && let Some(&txt_id) = el_node
+            .children
+            .iter()
+            .find(|&&cid| store.get(cid).is_some_and(|c| c.kind == fyre_bridge::FyreNodeKind::Text))
+    {
+        ops.push(RenderOp::SetText {
+            node_id: txt_id,
+            text: new_text.to_owned(),
+        });
+    }
+}
+
+fn push_set_attr_by_id(
+    store: &fyre_rune::FyreNodeStore,
+    dom_id: &str,
+    attr_name: &str,
+    attr_val: &str,
+    ops: &mut Vec<RenderOp>,
+) {
+    if let Some(el_id) = store.find_by_dom_id(dom_id) {
+        ops.push(RenderOp::SetAttribute {
+            node_id: el_id,
+            name: attr_name.to_owned(),
+            value: attr_val.to_owned(),
+        });
+    }
+}
+
+fn emit_text_update_on_host(
+    host_ref: &mut LocalVmlMockHost,
+    tab_id: fyre_bridge::FyreTabId,
+    dom_id: &str,
+    new_text: &str,
+) {
+    if let Some(store) = host_store_snapshot(host_ref, tab_id) {
+        let mut ops = Vec::new();
+        push_set_text_by_id(&store, dom_id, new_text, &mut ops);
+        if !ops.is_empty() {
+            let _ = host_ref.emit_ops(tab_id, ops);
+        }
+    }
+}
+
+fn apply_indicators_diff(
+    host_ref: &mut LocalVmlMockHost,
+    tab_id: fyre_bridge::FyreTabId,
+    st: &ShowcaseState,
+) {
+    let pct = (st.progress_value * 100.0).round() as i64;
+    let val_str = format!("{:.2}", st.progress_value);
+    let mut ops = Vec::new();
+    if let Some(store) = host_store_snapshot(host_ref, tab_id) {
+        push_set_text_by_id(
+            &store,
+            "indicator-heading",
+            &format!("Shader Pipeline Warmup ({pct}%)"),
+            &mut ops,
+        );
+        if let Some(pid) = store.find_by_dom_id("indicator-progress") {
+            ops.push(RenderOp::SetControlState {
+                node_id: pid,
+                state: FyreControlState::Numeric {
+                    value: st.progress_value,
+                    min: Some(0.0),
+                    max: Some(1.0),
+                    step: Some(0.1),
+                },
+                acknowledged_edit_revision: 0,
+            });
+            ops.push(RenderOp::SetAttribute {
+                node_id: pid,
+                name: "value".to_owned(),
+                value: val_str.clone(),
+            });
+            ops.push(RenderOp::SetAttribute {
+                node_id: pid,
+                name: "aria-valuenow".to_owned(),
+                value: pct.to_string(),
+            });
+        }
+        if let Some(gid) = store.find_by_dom_id("indicator-gauge") {
+            ops.push(RenderOp::SetControlState {
+                node_id: gid,
+                state: FyreControlState::Numeric {
+                    value: st.progress_value,
+                    min: Some(0.0),
+                    max: Some(1.0),
+                    step: None,
+                },
+                acknowledged_edit_revision: 0,
+            });
+            ops.push(RenderOp::SetAttribute {
+                node_id: gid,
+                name: "value".to_owned(),
+                value: val_str,
+            });
+        }
+        push_set_text_by_id(
+            &store,
+            "indicator-live-status",
+            &format!("Live status: {pct}% compiled"),
+            &mut ops,
+        );
+    }
+    if ops.is_empty() {
+        let vml = route_indicators(st);
+        host_ref.load_vml(tab_id, "/indicators", &vml);
+    } else {
+        let _ = host_ref.emit_ops(tab_id, ops);
+    }
 }
 
 fn apply_counter_diff(
@@ -897,30 +1200,8 @@ fn apply_counter_diff(
 ) {
     let mut ops = Vec::new();
     if let Some(store) = host_store_snapshot(host_ref, tab_id) {
-        if let Some(val_id) = store.find_by_dom_id("counter-value")
-            && let Some(val_node) = store.get(val_id)
-            && let Some(&txt_id) = val_node
-                .children
-                .iter()
-                .find(|&&cid| store.get(cid).is_some_and(|c| c.kind == fyre_bridge::FyreNodeKind::Text))
-        {
-            ops.push(RenderOp::SetText {
-                node_id: txt_id,
-                text: st.counter.to_string(),
-            });
-        }
-        if let Some(st_id) = store.find_by_dom_id("counter-status")
-            && let Some(st_node) = store.get(st_id)
-            && let Some(&txt_id) = st_node
-                .children
-                .iter()
-                .find(|&&cid| store.get(cid).is_some_and(|c| c.kind == fyre_bridge::FyreNodeKind::Text))
-        {
-            ops.push(RenderOp::SetText {
-                node_id: txt_id,
-                text: st.last_action.clone(),
-            });
-        }
+        push_set_text_by_id(&store, "counter-value", &st.counter.to_string(), &mut ops);
+        push_set_text_by_id(&store, "counter-status", &st.last_action, &mut ops);
     }
     if ops.is_empty() {
         let vml = route_counter(st);

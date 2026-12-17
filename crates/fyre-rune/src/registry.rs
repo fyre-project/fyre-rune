@@ -102,7 +102,7 @@ pub const RUNE_BUILTIN_ELEMENTS: &[(&str, &[&str], FyreControlStateSchema, &str)
     // Navigation & Overlays (15)
     ("NavigationStack", &["title", "id", "class", "style"], FyreControlStateSchema::None, "navigation"),
     ("NavigationLink", &["destination", "href", "id", "class", "style"], FyreControlStateSchema::None, "link"),
-    ("TabView", &["selected", "id", "class", "style"], FyreControlStateSchema::Selection, "tablist"),
+    ("TabView", &["selected", "value", "id", "class", "style"], FyreControlStateSchema::Selection, "tablist"),
     ("Tab", &["value", "title", "id", "class", "style"], FyreControlStateSchema::None, "tab"),
     ("Toolbar", &["id", "class", "style"], FyreControlStateSchema::None, "toolbar"),
     ("Menu", &["title", "open", "id", "class", "style"], FyreControlStateSchema::None, "menu"),
@@ -113,7 +113,7 @@ pub const RUNE_BUILTIN_ELEMENTS: &[(&str, &[&str], FyreControlStateSchema, &str)
     ("Dialog", &["title", "message", "open", "id", "class", "style"], FyreControlStateSchema::None, "dialog"),
     ("Toast", &["message", "variant", "id", "class", "style"], FyreControlStateSchema::None, "status"),
     ("Tooltip", &["content", "id", "class", "style"], FyreControlStateSchema::None, "tooltip"),
-    ("DisclosureGroup", &["title", "expanded", "id", "class", "style"], FyreControlStateSchema::Checked, "group"),
+    ("DisclosureGroup", &["title", "expanded", "isExpanded", "id", "class", "style"], FyreControlStateSchema::Checked, "group"),
     ("Template", &["name", "presentation", "id", "class", "style"], FyreControlStateSchema::None, "group"),
     // Animations (3)
     ("AnimatedBox", &["duration", "spring", "id", "class", "style"], FyreControlStateSchema::None, "group"),

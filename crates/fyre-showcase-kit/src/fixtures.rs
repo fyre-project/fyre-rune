@@ -18,12 +18,14 @@ pub struct ShowcaseState {
     pub slider_blur: f64,
     pub stepper_columns: i64,
     pub picker_backend: String,
+    pub accent_color: String,
     pub progress_value: f64,
     pub active_tab: usize,
     pub disclosure_expanded: bool,
     pub animation_expanded: bool,
     pub bench_last_us: f64,
     pub bench_ops_applied: usize,
+    pub bench_cell_ticks: [usize; 8],
     pub dialog_status: String,
     pub lifecycle_status: String,
 }
@@ -43,15 +45,34 @@ impl Default for ShowcaseState {
             slider_blur: 0.65,
             stepper_columns: 3,
             picker_backend: "Metal".to_owned(),
+            accent_color: "#ff5a1f".to_owned(),
             progress_value: 0.72,
             active_tab: 0,
             disclosure_expanded: true,
             animation_expanded: false,
             bench_last_us: 0.0,
             bench_ops_applied: 0,
+            bench_cell_ticks: [0; 8],
             dialog_status: "No dialog answered yet.".to_owned(),
             lifecycle_status: "Online · Tier 1 <head> templates registered".to_owned(),
         }
+    }
+}
+
+impl ShowcaseState {
+    #[must_use]
+    pub fn form_summary(&self) -> String {
+        format!(
+            "Diag: {} · Sync: {} · VSync: {} · Quality: {} · Blur: {}% · Cols: {} · GPU: {} · Accent: {}",
+            if self.checkbox_diagnostics { "on" } else { "off" },
+            if self.toggle_metal_sync { "on" } else { "off" },
+            if self.switch_gpu_vsync { "on" } else { "off" },
+            self.radio_quality,
+            (self.slider_blur * 100.0).round() as i64,
+            self.stepper_columns,
+            self.picker_backend,
+            self.accent_color,
+        )
     }
 }
 
@@ -93,7 +114,7 @@ pub fn route_counter(state: &ShowcaseState) -> String {
         "",
         &format!(
             r#"      <VStack class="hero-card">
-        <HStack style=".items(center) .justify(between) .width(full)">
+        <HStack style=".items(center) .justify(between) .width(full) .gap(8) .flexWrap(true)">
           <Heading level="1" class="hero-title">Fyre Rune Native Client</Heading>
           <Badge class="hero-badge">text/rune+vml · Metal</Badge>
         </HStack>
@@ -102,11 +123,11 @@ pub fn route_counter(state: &ShowcaseState) -> String {
 
       <Card style=".padding(20) .gap(14)">
         <Heading level="2">Interactive Counter (Incremental RenderOp Diffs)</Heading>
-        <HStack style=".items(center) .gap(16)">
+        <HStack style=".items(center) .gap(16) .flexWrap(true)">
           <Text id="counter-value" style=".fontSize(36) .fontWeight(bold) .foregroundStyle(var(--accent-brand))">{count}</Text>
           <Text id="counter-caption" class="muted">Updated via atomic SetText + SetAttribute commits without re-mounting the tree.</Text>
         </HStack>
-        <HStack style=".gap(10)">
+        <HStack style=".gap(10) .flexWrap(true)">
           <Button id="btn-dec" variant="secondary">- Decrement</Button>
           <Button id="btn-inc" variant="primary">+ Increment</Button>
           <Button id="btn-inc10" variant="secondary">+10 Burst</Button>
@@ -156,7 +177,7 @@ pub fn route_desktop_native(profile: &FyreClientProfile, accept_header: &str) ->
         "",
         &format!(
             r#"      <VStack class="hero-card">
-        <HStack style=".items(center) .justify(between) .width(full)">
+        <HStack style=".items(center) .justify(between) .width(full) .gap(8) .flexWrap(true)">
           <Heading level="1" class="hero-title">Desktop &amp; Target Content Negotiation</Heading>
           <Badge class="hero-badge">GPU: {gpu}</Badge>
         </HStack>
@@ -170,7 +191,7 @@ pub fn route_desktop_native(profile: &FyreClientProfile, accept_header: &str) ->
         </Box>
       </Card>
 
-      <Grid columns="4" style=".gap(10)">
+      <Grid columns="2" style=".gap(10)">
         <VStack class="metric-card">
           <Text class="muted">Target / OS</Text>
           <Heading level="3">{target} · {os}</Heading>
@@ -224,7 +245,7 @@ pub fn route_vss() -> String {
         "View Style Sheets (VSS 1.1.0)",
         inline_style,
         r##"      <VStack class="hero-card media-scheme-card">
-        <HStack style=".items(center) .justify(between) .width(full)">
+        <HStack style=".items(center) .justify(between) .width(full) .gap(8) .flexWrap(true)">
           <Heading level="1" class="hero-title">View Style Sheets (VSS 1.1.0)</Heading>
           <Badge class="inline-accent-pill">@layer utilities</Badge>
         </HStack>
@@ -255,16 +276,16 @@ pub fn route_vss() -> String {
 
       <Card style=".padding(16) .gap(10)">
         <Heading level="2">Native Rune Materials &amp; Layer Effects</Heading>
-        <HStack style=".gap(12)">
-          <VStack style=".padding(14) .cornerRadius(10) .background(var(--surface-elevated)) .border(1, var(--border-subtle)) .shadow(sm) .grow(1)">
+        <Grid columns="2" style=".gap(12)">
+          <VStack style=".padding(14) .cornerRadius(10) .background(var(--surface-elevated)) .border(1, var(--border-subtle)) .shadow(sm)">
             <Heading level="4">Shadow SM · Elevation 1</Heading>
             <Text class="muted">Subtle surface lift with continuous superellipse corners.</Text>
           </VStack>
-          <VStack style=".padding(14) .cornerRadius(10) .background(var(--surface-elevated)) .border(1, var(--accent-brand)) .shadow(lg) .grow(1)">
+          <VStack style=".padding(14) .cornerRadius(10) .background(var(--surface-elevated)) .border(1, var(--accent-brand)) .shadow(lg)">
             <Heading level="4">Shadow LG · Accent Focus</Heading>
             <Text class="muted">Linear-light GPU blending with WCAG AA contrast tokens.</Text>
           </VStack>
-        </HStack>
+        </Grid>
       </Card>"##,
     )
 }
@@ -293,7 +314,7 @@ pub fn route_typography() -> String {
         <Text style=".italic()">Italic typographic emphasis</Text>
         <Code>fn render_rune(store: &amp;FyreNodeStore) -&gt; rune::El</Code>
         <Markdown source="**Rune-Kit Markdown**: Supports *italic*, `inline code`, and native syntax highlighting." />
-        <HStack style=".gap(12) .items(center)">
+        <HStack style=".gap(12) .items(center) .flexWrap(true)">
           <Label icon="⚡">Icon-prefixed Label</Label>
           <Label icon="🎨">Color-token Label</Label>
           <Badge>SFNT / TTF / OTF Registry</Badge>
@@ -325,7 +346,7 @@ pub fn route_buttons(state: &ShowcaseState) -> String {
           <Button id="btn-disabled-demo" variant="primary" disabled="true">Disabled (Suppressed)</Button>
         </HStack>
         <Divider />
-        <HStack style=".gap(16) .items(center)">
+        <HStack style=".gap(16) .items(center) .flexWrap(true)">
           <Link id="link-to-vss" href="/vss">PascalCase &lt;Link&gt; to /vss</Link>
           <NavigationLink id="navlink-to-nav" destination="/navigation">NavigationLink → /navigation</NavigationLink>
         </HStack>
@@ -344,6 +365,8 @@ pub fn route_forms(state: &ShowcaseState) -> String {
     let blur_pct = (state.slider_blur * 100.0).round() as i64;
     let picker = esc_xml(&state.picker_backend);
     let radio = esc_xml(&state.radio_quality);
+    let accent = esc_xml(&state.accent_color);
+    let summary = esc_xml(&state.form_summary());
     doc(
         "Forms & Controls",
         "",
@@ -383,23 +406,26 @@ pub fn route_forms(state: &ShowcaseState) -> String {
 
         <Divider />
 
-        <Grid columns="3" style=".gap(14)">
-          <Field label="Surface Blur ({blur_pct}%)">
+        <Grid columns="2" style=".gap(14)">
+          <Field id="form-slider-field" label="Surface Blur ({blur_pct}%)">
             <Slider id="form-slider" value="{slider:.2}" min="0" max="1" step="0.05" />
           </Field>
-          <Field label="Grid Columns (Stepper)">
+          <Field id="form-stepper-field" label="Grid Columns ({step})">
             <Stepper id="form-stepper" value="{step}" min="1" max="8" step="1" />
           </Field>
-          <Field label="Preferred GPU (SegmentedControl)">
+          <Field id="form-picker-field" label="Preferred GPU ({picker})">
             <SegmentedControl id="form-picker" value="{picker}" options="Metal,Vulkan,DX12" />
+          </Field>
+          <Field id="form-color-field" label="Accent Swatch ({accent})">
+            <ColorPicker id="form-color" value="{accent}" />
           </Field>
         </Grid>
 
-        <HStack style=".gap(16) .items(center) .justify(between) .width(full)">
-          <Field label="Accent Swatch (ColorPicker)" style=".width(260)">
-            <ColorPicker id="form-color" value="#ff5a1f" />
-          </Field>
-          <Badge variant="success">Unidirectional Draft Sync Active</Badge>
+        <Divider />
+
+        <HStack style=".gap(12) .items(center) .justify(between) .width(full) .flexWrap(true)">
+          <Text id="form-live-summary" class="muted">{summary}</Text>
+          <Badge id="form-accent-badge" style=".background({accent}) .foregroundStyle(#ffffff)">Accent: {accent}</Badge>
         </HStack>
       </Form>"##,
             cb = state.checkbox_diagnostics,
@@ -427,9 +453,9 @@ pub fn route_indicators(state: &ShowcaseState) -> String {
       </VStack>
 
       <Card style=".padding(16) .gap(12)">
-        <HStack style=".items(center) .justify(between) .width(full)">
+        <HStack style=".items(center) .justify(between) .width(full) .gap(10) .flexWrap(true)">
           <Heading id="indicator-heading" level="2">Shader Pipeline Warmup ({pct}%)</Heading>
-          <HStack style=".gap(8)">
+          <HStack style=".gap(8) .flexWrap(true)">
             <Button id="btn-progress-step" variant="primary">+10% Progress</Button>
             <Button id="btn-progress-reset" variant="secondary">Reset</Button>
           </HStack>
@@ -463,7 +489,7 @@ pub fn route_layout() -> String {
       </VStack>
 
       <GroupBox title="HStack with Spacer">
-        <HStack style=".items(center) .width(full) .padding(8)">
+        <HStack style=".items(center) .width(full) .padding(8) .gap(8)">
           <Badge>Leading</Badge>
           <Spacer />
           <Text class="muted">Centered gap pushed cleanly by &lt;Spacer /&gt;</Text>
@@ -512,7 +538,7 @@ pub fn route_collections(state: &ShowcaseState) -> String {
         <Text class="muted">Uses Rune El::virtual_rows() for O(visible) scrolling plus structured Table, TabView, and DisclosureGroup.</Text>
       </VStack>
 
-      <TabView id="collections-tabs" selected="{tab}">
+      <TabView id="collections-tabs" value="{tab}" selected="{tab}">
         <Tab value="0" title="Table &amp; Disclosure">
           <VStack style=".gap(12) .padding(12)">
             <Table>
@@ -524,13 +550,13 @@ pub fn route_collections(state: &ShowcaseState) -> String {
               <TableRow><Text>Svg / Image</Text><Text>rune::ImageCache</Text><Badge>Polychrome</Badge></TableRow>
             </Table>
 
-            <DisclosureGroup id="collections-disclosure" title="Architecture Notes (Click to toggle)" expanded="{expanded}">
+            <DisclosureGroup id="collections-disclosure" title="Architecture Notes (Click to toggle)" isExpanded="{expanded}" expanded="{expanded}">
               <Text class="muted">All Table columns enforce the 16-column guardrail (FYRE-VIEW-002) and preserve deterministic layout.</Text>
             </DisclosureGroup>
           </VStack>
         </Tab>
         <Tab value="1" title="Virtualized List (24 rich rows)">
-          <List id="collections-vlist" rowHeight="42" style=".height(240) .padding(6)">
+          <List id="collections-vlist" rowHeight="44" style=".height(260) .padding(6)">
 {rows}          </List>
         </Tab>
       </TabView>"#
@@ -551,12 +577,31 @@ pub fn route_graphics() -> String {
 
       <Card style=".padding(16) .gap(14)">
         <Heading level="2">Vector Shape Primitives</Heading>
-        <HStack style=".gap(16) .items(center) .flexWrap(true)">
-          <Rectangle style=".fill(#ff5a1f) .stroke(#f8fafc) .strokeWidth(2) .size(72, 48)" />
-          <RoundedRectangle style=".fill(#38bdf8) .stroke(#0ea5e9) .strokeWidth(2) .size(72, 48) .cornerRadius(12)" />
-          <Circle style=".fill(#10b981) .stroke(#34d399) .strokeWidth(3) .size(56, 56)" />
-          <Capsule style=".fill(#f59e0b) .stroke(#fbbf24) .strokeWidth(2) .size(96, 40)" />
-          <Ellipse style=".fill(#818cf8) .stroke(#a5b4fc) .strokeWidth(2) .size(84, 48)" />
+        <HStack style=".gap(16) .items(end) .flexWrap(true)">
+          <VStack style=".items(center) .gap(6)">
+            <Rectangle style=".fill(#ff5a1f) .stroke(#f8fafc) .strokeWidth(2) .size(72, 48)" />
+            <Text class="muted">Rectangle</Text>
+          </VStack>
+          <VStack style=".items(center) .gap(6)">
+            <RoundedRectangle style=".fill(#38bdf8) .stroke(#0ea5e9) .strokeWidth(2) .size(72, 48) .cornerRadius(12)" />
+            <Text class="muted">RoundedRect</Text>
+          </VStack>
+          <VStack style=".items(center) .gap(6)">
+            <Circle style=".fill(#10b981) .stroke(#34d399) .strokeWidth(3) .size(54, 54)" />
+            <Text class="muted">Circle</Text>
+          </VStack>
+          <VStack style=".items(center) .gap(6)">
+            <Capsule style=".fill(#f59e0b) .stroke(#fbbf24) .strokeWidth(2) .size(92, 40)" />
+            <Text class="muted">Capsule</Text>
+          </VStack>
+          <VStack style=".items(center) .gap(6)">
+            <Ellipse style=".fill(#818cf8) .stroke(#a5b4fc) .strokeWidth(2) .size(88, 48)" />
+            <Text class="muted">Ellipse</Text>
+          </VStack>
+          <VStack style=".items(center) .gap(6)">
+            <Path width="96" height="48" stroke="#10b981" strokeWidth="3" />
+            <Text class="muted">Path</Text>
+          </VStack>
         </HStack>
       </Card>
 
@@ -579,6 +624,11 @@ pub fn route_animations(state: &ShowcaseState, reduced_motion: bool) -> String {
     } else {
         "Full Motion enabled (analytic Rune Spring physics)"
     };
+    let spinner_label = if reduced_motion {
+        "Reduced Motion Active (0ms snap)"
+    } else {
+        "Active Spring Motion"
+    };
     let box_style = if expanded {
         ".size(360, 76) .background(#ff5a1f) .cornerRadius(16) .padding(14) .shadow(lg) .motion(bouncy)"
     } else {
@@ -594,10 +644,10 @@ pub fn route_animations(state: &ShowcaseState, reduced_motion: bool) -> String {
       </VStack>
 
       <Card style=".padding(16) .gap(14)">
-        <HStack style=".gap(10) .items(center)">
+        <HStack style=".gap(10) .items(center) .flexWrap(true)">
           <Button id="btn-anim-toggle" variant="primary">Toggle Animated Card Size</Button>
           <Button id="btn-toggle-reduced-motion" variant="secondary">Toggle prefers-reduced-motion</Button>
-          <Spinner label="Active Spring Motion" />
+          <Spinner id="anim-spinner" label="{spinner_label}" />
         </HStack>
         <AnimatedBox id="anim-target" style="{box_style}">
           <Text id="anim-target-label" style=".foregroundStyle(#ffffff) .fontWeight(bold)">{state_txt}</Text>
@@ -667,7 +717,7 @@ pub fn route_navigation(state: &ShowcaseState) -> String {
 
       <Card style=".padding(16) .gap(12)">
         <Heading level="2">Navigation Stack &amp; Modal Presentations</Heading>
-        <HStack style=".gap(10)">
+        <HStack style=".gap(10) .flexWrap(true)">
           <Button id="nav-push-detail1" variant="primary">Push Detail 1</Button>
           <Button id="nav-open-sheet" variant="secondary">Present Sheet</Button>
           <Button id="nav-open-cover" variant="secondary">Present FullScreenCover</Button>
@@ -676,7 +726,7 @@ pub fn route_navigation(state: &ShowcaseState) -> String {
 
       <Card style=".padding(16) .gap(12)">
         <Heading level="2">FIFO Native Dialog Queue (alert / confirm / prompt)</Heading>
-        <HStack style=".gap(10)">
+        <HStack style=".gap(10) .flexWrap(true)">
           <Button id="dlg-alert" variant="secondary">Queue Alert</Button>
           <Button id="dlg-confirm" variant="secondary">Queue Confirm</Button>
           <Button id="dlg-prompt" variant="primary">Queue Prompt</Button>
@@ -702,7 +752,7 @@ pub fn route_navigation_detail(level: u8) -> String {
         <Heading level="1" class="hero-title">Navigation Detail Level {level}</Heading>
         <Text class="muted">Frozen snapshot of the previous route is preserved in the 16-entry LRU cache.</Text>
       </VStack>
-      <HStack style=".gap(10)">
+      <HStack style=".gap(10) .flexWrap(true)">
         <Button id="nav-go-back" variant="secondary">← Back</Button>
         {next_btn}
       </HStack>"#
@@ -714,29 +764,25 @@ pub fn route_navigation_detail(level: u8) -> String {
 #[must_use]
 pub fn route_lifecycle(state: &ShowcaseState) -> String {
     let status = esc_xml(&state.lifecycle_status);
-    let head_templates = r#"    <template name="disconnected" presentation="overlay">
-      <Card style=".padding(20) .gap(10) .width(420)">
-        <Heading level="2">Connection Interrupted</Heading>
-        <Text context="errorMessage">Lost connection to the origin server.</Text>
-        <HStack style=".gap(8)">
-          <Button action="retry" variant="primary">Retry Connection</Button>
-          <Button action="back" variant="secondary">Dismiss Overlay</Button>
-        </HStack>
-      </Card>
-    </template>
-    <template name="error" presentation="replace">
-      <Card style=".padding(20) .gap(10) .width(440)">
-        <Heading level="2">Upstream Error</Heading>
-        <Text context="statusCode">503</Text>
-        <Text context="errorMessage">Service temporarily unavailable.</Text>
-        <Text context="failedURL">/lifecycle</Text>
-        <HStack style=".gap(8)">
-          <Button action="retry" variant="primary">Retry</Button>
-          <Button action="reload" variant="secondary">Reload</Button>
-          <Button action="back" variant="ghost">Back</Button>
-        </HStack>
-      </Card>
-    </template>"#;
+    let head_templates = r#"    <Card template="disconnected" presentation="overlay" style=".padding(20) .gap(10) .maxSize(420, 420)">
+      <Heading level="2">Connection Interrupted</Heading>
+      <Text context="errorMessage">Lost connection to the origin server.</Text>
+      <HStack style=".gap(8) .flexWrap(true)">
+        <Button id="lc-overlay-retry" action="retry" variant="primary">Retry Connection</Button>
+        <Button id="lc-overlay-dismiss" action="back" variant="secondary">Dismiss Overlay</Button>
+      </HStack>
+    </Card>
+    <Card template="error" presentation="replace" style=".padding(20) .gap(10) .maxSize(440, 460)">
+      <Heading level="2">Upstream Error</Heading>
+      <Text context="statusCode">503</Text>
+      <Text context="errorMessage">Service temporarily unavailable.</Text>
+      <Text context="failedURL">/lifecycle</Text>
+      <HStack style=".gap(8) .flexWrap(true)">
+        <Button id="lc-error-retry" action="retry" variant="primary">Retry</Button>
+        <Button id="lc-error-reload" action="reload" variant="secondary">Reload</Button>
+        <Button id="lc-error-back" action="back" variant="ghost">Back</Button>
+      </HStack>
+    </Card>"#;
 
     doc(
         "Lifecycle & Offline Resilience",
@@ -749,7 +795,7 @@ pub fn route_lifecycle(state: &ShowcaseState) -> String {
 
       <Card style=".padding(16) .gap(12)">
         <Heading level="2">Simulate Connection Lifecycle States</Heading>
-        <HStack style=".gap(10)">
+        <HStack style=".gap(10) .flexWrap(true)">
           <Button id="lc-disconnect" variant="secondary">Simulate Disconnected (Overlay)</Button>
           <Button id="lc-error-503" variant="destructive">Simulate 503 Error (Replace)</Button>
           <Button id="lc-online" variant="primary">Restore Connected</Button>
@@ -793,6 +839,19 @@ pub fn route_resiliency() -> String {
 pub fn route_benchmark(state: &ShowcaseState) -> String {
     let us = format!("{:.1} µs", state.bench_last_us);
     let ops = state.bench_ops_applied;
+    let mut cells = String::new();
+    for i in 0..8usize {
+        let tick = state.bench_cell_ticks[i];
+        let label = if tick == 0 {
+            format!("Cell {i:02} · idle")
+        } else {
+            format!("Cell {i:02} · tick {tick}")
+        };
+        cells.push_str(&format!(
+            r#"        <VStack class="metric-card"><Text id="bench-cell-{i}">{label}</Text></VStack>
+"#
+        ));
+    }
     doc(
         "Benchmark Stress Test",
         "",
@@ -803,7 +862,7 @@ pub fn route_benchmark(state: &ShowcaseState) -> String {
       </VStack>
 
       <Card style=".padding(16) .gap(12)">
-        <HStack style=".items(center) .justify(between) .width(full)">
+        <HStack style=".items(center) .justify(between) .width(full) .gap(10) .flexWrap(true)">
           <VStack style=".gap(4)">
             <Text class="muted">Last 200-Op Commit Latency</Text>
             <Heading id="bench-latency" level="2">{us}</Heading>
@@ -814,15 +873,7 @@ pub fn route_benchmark(state: &ShowcaseState) -> String {
       </Card>
 
       <Grid columns="4" style=".gap(8)">
-        <VStack class="metric-card"><Text id="bench-cell-0">Cell 00 · idle</Text></VStack>
-        <VStack class="metric-card"><Text id="bench-cell-1">Cell 01 · idle</Text></VStack>
-        <VStack class="metric-card"><Text id="bench-cell-2">Cell 02 · idle</Text></VStack>
-        <VStack class="metric-card"><Text id="bench-cell-3">Cell 03 · idle</Text></VStack>
-        <VStack class="metric-card"><Text id="bench-cell-4">Cell 04 · idle</Text></VStack>
-        <VStack class="metric-card"><Text id="bench-cell-5">Cell 05 · idle</Text></VStack>
-        <VStack class="metric-card"><Text id="bench-cell-6">Cell 06 · idle</Text></VStack>
-        <VStack class="metric-card"><Text id="bench-cell-7">Cell 07 · idle</Text></VStack>
-      </Grid>"#
+{cells}      </Grid>"#
         ),
     )
 }

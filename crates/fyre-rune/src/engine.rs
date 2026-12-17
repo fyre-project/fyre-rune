@@ -667,8 +667,9 @@ impl<H: FyreHost> FyreEngine<H> {
         true
     }
 
-    /// Loads VML directly with a modal presentation hint (`Sheet` or `FullScreenCover`),
-    /// preserving the underlying page DOM in `modal_background_store`.
+    /// Loads VML directly with a modal presentation hint (`Sheet` or `FullScreenCover`) via an
+    /// isolated scratch tab so the underlying page DOM and monotonic `RenderCommit` sequence on
+    /// `tab_id` stay completely intact.
     pub fn present_modal_vml(
         &mut self,
         tab_id: FyreTabId,
@@ -677,26 +678,26 @@ impl<H: FyreHost> FyreEngine<H> {
         title: &str,
         vml: &str,
     ) -> bool {
-        if let Some(sess) = self.tabs.get_mut(&tab_id)
-            && sess.modal_background_store.is_none()
-            && !sess.store.is_empty()
-        {
-            sess.modal_background_store = Some(Arc::new(sess.store.frozen_snapshot()));
-        }
-        let ok = self.host.load_vml_with_hint(tab_id, url, vml, hint);
+        let modal_tab = self.host.create_tab(None);
+        let geom = self
+            .host
+            .geometry_snapshot(modal_tab)
+            .unwrap_or_else(|| Arc::new(GeometrySnapshot::new()));
+        self.tabs
+            .insert(modal_tab, FyreTabSession::new(modal_tab, geom, self.reduced_motion));
+        let ok = self.host.load_vml_with_hint(modal_tab, url, vml, hint);
+        self.pump_host_events();
+        let modal_store = self.tabs.remove(&modal_tab).map(|s| s.store);
+        self.host.close_tab(modal_tab);
         self.pump_host_events();
         if ok
+            && let Some(store) = modal_store
             && let Some(sess) = self.tabs.get_mut(&tab_id)
         {
-            let modal_store = sess.store.clone();
-            if let Some(bg) = sess.modal_background_store.as_ref() {
-                let mut restored = (**bg).clone();
-                restored.frozen = false;
-                sess.store = restored;
-            }
-            sess.navigation.present_modal(hint, url, title, modal_store);
+            sess.navigation.present_modal(hint, url, title, store);
+            return true;
         }
-        ok
+        false
     }
 
     /// Emits strictly upward unidirectional `"dismiss"` event for an active modal and closes it,
@@ -896,7 +897,22 @@ impl<H: FyreHost> FyreEngine<H> {
                         sess.connection_state = state;
                     }
                 }
-                FyreHostEvent::LifecycleTemplateChanged { tab_id, active } => {
+                FyreHostEvent::LifecycleTemplateChanged { tab_id, mut active } => {
+                    if let Some((ref tpl, tier)) = active
+                        && tier == FyreLifecycleTemplateTier::BuiltIn
+                        && let Some(cur_url) = self
+                            .tabs
+                            .get(&tab_id)
+                            .and_then(|s| s.navigation.current_url())
+                        && cur_url.starts_with('/')
+                        && let Some((live_tpl, live_tier)) = self
+                            .host
+                            .lifecycle_templates()
+                            .resolve_for_origin(cur_url, tpl.kind)
+                        && live_tier != FyreLifecycleTemplateTier::BuiltIn
+                    {
+                        active = Some((live_tpl.clone(), live_tier));
+                    }
                     if let Some(sess) = self.tabs.get_mut(&tab_id) {
                         sess.active_lifecycle_store = active
                             .as_ref()
